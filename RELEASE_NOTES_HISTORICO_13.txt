@@ -1,0 +1,32 @@
+RESOLVE-FUND HISTORICO-13 — CONTINUIDAD DEL HISTÓRICO
+30/10/2026
+
+Se detectó que LU0616856935 tenía datos de 2012 a diciembre de 2023 y
+solo cuatro días de octubre de 2026, aunque el estado indicaba disponible.
+Alcanzar la primera fecha no demostraba que estuvieran los tramos intermedios.
+
+La función comprueba ahora la continuidad entre las fechas guardadas antes de
+aceptar la recuperación como terminada. Los intervalos internos superiores a
+14 días naturales se revisan y se recuperan por bloques de hasta 365 días.
+Los fines de semana normales no generan recuperaciones. Si la fuente no ofrece
+datos suficientes, se conserva la advertencia en lugar de declarar el trabajo listo.
+
+La alternativa FT exige el mismo ISIN, la misma divisa y al menos tres VL
+coincidentes en fechas reales. No se interpolan precios ni se sustituyen las
+operaciones de la cartera. Cada dato histórico conserva su proveedor.
+
+La comprobación se registra al terminar, para no releer todo el histórico en
+cada descarga diaria. Una sustitución completa se comprueba con la serie nueva.
+
+Desplegado en resolve-fund, conservando su autenticación interna. No requiere
+SQL nuevo ni una versión nueva de la interfaz: Mi Cartera sigue en v0.16.13.
+Después de la recuperación se debe pulsar Actualizar en la app, que abre la copia
+local por elección del usuario y no descarga datos nuevos al arrancar.
+
+Pruebas: 85 regresiones del lector anterior y 5 pruebas de continuidad y reparación,
+incluida la recuperación de un hueco 2023–2026 en tres bloques anuales.
+
+Verificación de la recuperación real de LU0616856935: 3.404 VL guardados;
+692 incorporados al reparar el tramo. Años 2024: 244; 2025: 241; 2026: 203
+hasta el 29/10/2026. Estado available, auditoría de continuidad checked, sin error.
+72 pruebas del repositorio superadas tras incorporar las nuevas regresiones.
