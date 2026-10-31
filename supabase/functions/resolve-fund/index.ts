@@ -1166,8 +1166,16 @@ async function auditFundHistoryCoverage(isin:string,history:any,currentRows:Publ
  const unresolved:any[]=[];
  if(!ordered.length)throw Error('No hay cotizaciones para comprobar el histórico');
  for(let i=1;i<ordered.length;i++)if(Date.parse(ordered[i])-Date.parse(ordered[i-1])>14*86400000){
-  const from=shiftDay(ordered[i-1],1),to=shiftDay(ordered[i],-1);
-  if(unavailable.some((x:any)=>x.from<=from&&x.to>=to)){unresolved.push({from,to});continue}
+  const gapFrom=shiftDay(ordered[i-1],1),gapTo=shiftDay(ordered[i],-1);
+  let remaining=[{from:gapFrom,to:gapTo}];
+  for(const known of unavailable){
+   remaining=remaining.flatMap(part=>known.to<part.from||known.from>part.to?[part]:[
+    ...(known.from>part.from?[{from:part.from,to:shiftDay(known.from,-1)}]:[]),
+    ...(known.to<part.to?[{from:shiftDay(known.to,1),to:part.to}]:[])]);
+  }
+  if(remaining.length!==1||remaining[0].from!==gapFrom||remaining[0].to!==gapTo)unresolved.push({from:gapFrom,to:gapTo});
+  if(!remaining.length)continue;
+  const {from,to}=remaining[0];
   return {...history,status:'pending',alternative_source:'ft',next_to:to,repair_gap:{from,to,next_to:to},error:null,
    unavailable_intervals:unavailable,coverage_audit:{version:2,status:'gap',from,to,date_count:ordered.length,checked_at}};
  }

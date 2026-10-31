@@ -66,3 +66,9 @@ test('H14: una excepción de red no se guarda como ausencia de datos de la fuent
  const c=load();c.publicResponse=async()=>new Response(ftPage(dwsIsin,'EUR','2012-10-01'));c.ftHistoryWindow=async()=>{throw Error('TimeoutError')};
  await assert.rejects(c.verifiedFtHistory(dwsIsin,'EUR','2012-10-01','2012-10-01',{repair_gap:{from:'2024-10-30',to:'2025-01-02'}},async()=>[1,2,3].map(n=>({nav_date:'2026-10-'+(26+n),nav:10}))),/TimeoutError/);
 });
+
+test('H14: un año vacío dentro de un hueco mayor no provoca un bucle',async()=>{
+ const c=load(),rows=[{date:'2020-06-10',price:10},{date:'2025-09-22',price:10}];
+ const h=await c.auditFundHistoryCoverage('ES0114868039',{status:'available',unavailable_intervals:[{from:'2024-09-22',to:'2025-09-21',source:'FT',checked_at:new Date().toISOString()}]},rows,async()=>[]);
+ assert.equal(h.status,'pending');assert.equal(h.repair_gap.from,'2020-06-11');assert.equal(h.repair_gap.to,'2024-09-21');
+});

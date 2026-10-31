@@ -8,7 +8,7 @@ Corrige la recuperación de huecos sin cambiar las fórmulas de valoración ni l
 - Auditoría de continuidad v2. Los históricos comprobados con la versión anterior se revisan de nuevo.
 
 Comprobaciones:
-75 pruebas automáticas superadas, con casos para el fin de semana del Pictet, intervalos vacíos, recuperación posterior a un hueco no publicado y errores de red.
+76 pruebas automáticas superadas, con casos para el fin de semana del Pictet, intervalos vacíos, recuperación posterior a un hueco no publicado y errores de red.
 
 Diagnóstico de los avisos recibidos:
 - Pictet LU0366536711: las fechas guardadas ya no presentan huecos superiores a 14 días. El error restante procedía del sábado 09/09/2023 y domingo 10/09/2023.
