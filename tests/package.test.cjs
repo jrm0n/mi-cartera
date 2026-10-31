@@ -22,7 +22,7 @@ test('la página carga los scripts en el orden requerido y la PWA los incluye', 
   assert.ok(html.includes('id="privacyBtn"'));
   assert.ok(fs.existsSync(path.join(root,'privacy.css')));
   assert.ok(read('supabase/functions/resolve-fund/index.ts').includes('auditFundHistoryCoverage'));
-  assert.ok(read('supabase/functions/resolve-fund/index.ts').includes("server_revision:'HISTORICO-13'"));
+  assert.ok(read('supabase/functions/resolve-fund/index.ts').includes("server_revision:'HISTORICO-14'"));
   assert.ok(fs.existsSync(path.join(root, 'supabase/functions/resolve-fund/providers.ts')));
   assert.ok(read('016_restore_user_backup_v0.12.0.sql').includes('create or replace function public.restore_user_backup_v1'));
   assert.ok(html.includes('id="restoreBackupBtn"'));

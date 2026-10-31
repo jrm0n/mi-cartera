@@ -1,5 +1,5 @@
 import {createHash} from "node:crypto";
-// HISTORICO-13: continuidad entre bloques y reparación de huecos internos.
+// HISTORICO-14: continuidad entre bloques y reparación de huecos internos.
 // HISTORICO-11: cotizaciones recientes y recuperación anterior independiente de las compras.
 // Sustituir el código completo de resolve-fund en Supabase.
 
@@ -890,7 +890,13 @@ async function verifiedFtHistory(isin:string,currency:string,earliest:string,doc
  const matches=matched.size;
  if(matches<3)throw Error('FT: faltan tres fechas comunes para contrastar la serie');
  const rows=await ftHistoryWindow(identity,from,to);
- if(gap&&!rows.length)throw Error('FT: sin cotizaciones para reparar el intervalo '+from+' a '+to);
+ if(gap&&!rows.length){
+  // An empty, successfully validated provider window is a source limitation.
+  // Record it without blocking recovery of other, unrelated missing periods.
+  return {series:{source:'Financial Times / Morningstar · VL histórico',url,currency,rows:[]},history:{...previous,
+   status:'available',repair_gap:null,coverage_audit:null,next_to:null,error:null,
+   unavailable_intervals:[...(previous.unavailable_intervals||[]),{from,to,source:'FT',checked_at:new Date().toISOString()}]}};
+ }
  const next=shiftDay(rows[0]?.date||from,-1),first=rows[0]?.date||earliest;
  const reached=next<floor,complete=reached&&first<=shiftDay(floor,14);
  const history={...previous,version:1,alternative_source:'ft',ft_symbol:identity.symbol,ft_inception:identity.inception,
@@ -1145,7 +1151,7 @@ function historyProgress(previous:any,plan:any,rows:PublicPoint[],source:string,
   requested_floor:plan.floor,source,checked_at:new Date().toISOString(),error:coverageMissing?'La fuente no devolvió datos hasta el inicio documentado; no se confirma el histórico completo':null};
 }
 async function auditFundHistoryCoverage(isin:string,history:any,currentRows:PublicPoint[],db:any,replace=false){
- if(history.coverage_audit?.version===1&&history.coverage_audit.status==='checked'&&!history.repair_gap)return history;
+ if(history.coverage_audit?.version===2&&history.coverage_audit.status==='checked'&&!history.repair_gap)return history;
  const dates=new Set<string>();let finished=replace;
  for(let offset=0;!replace&&offset<50000;offset+=1000){
   const batch=await db(`fund_navs?isin=eq.${isin}&select=nav_date&order=nav_date.asc&limit=1000&offset=${offset}`);
@@ -1156,13 +1162,19 @@ async function auditFundHistoryCoverage(isin:string,history:any,currentRows:Publ
  if(!finished)throw Error('El histórico supera el límite de la comprobación de continuidad');
  for(const row of currentRows)dates.add(checkedDate(row.date));
  const ordered=[...dates].sort(),checked_at=new Date().toISOString();
+ const unavailable=(history.unavailable_intervals||[]).filter((x:any)=>Date.parse(checked_at)-Date.parse(x.checked_at)<30*86400000);
+ const unresolved:any[]=[];
  if(!ordered.length)throw Error('No hay cotizaciones para comprobar el histórico');
  for(let i=1;i<ordered.length;i++)if(Date.parse(ordered[i])-Date.parse(ordered[i-1])>14*86400000){
   const from=shiftDay(ordered[i-1],1),to=shiftDay(ordered[i],-1);
+  if(unavailable.some((x:any)=>x.from<=from&&x.to>=to)){unresolved.push({from,to});continue}
   return {...history,status:'pending',alternative_source:'ft',next_to:to,repair_gap:{from,to,next_to:to},error:null,
-   coverage_audit:{version:1,status:'gap',from,to,date_count:ordered.length,checked_at}};
+   unavailable_intervals:unavailable,coverage_audit:{version:2,status:'gap',from,to,date_count:ordered.length,checked_at}};
  }
- return {...history,repair_gap:null,coverage_audit:{version:1,status:'checked',max_gap_days:14,date_count:ordered.length,first_date:ordered[0],last_date:ordered.at(-1),checked_at}};
+ if(unresolved.length)return {...history,status:'unavailable',repair_gap:null,next_to:null,unavailable_intervals:unavailable,
+  error:'La fuente FT no devuelve cotizaciones entre '+unresolved.map(x=>x.from+' y '+x.to).join('; ')+'. Se conservan los precios disponibles; histórico incompleto.',
+  coverage_audit:{version:2,status:'source_gaps',gaps:unresolved,date_count:ordered.length,checked_at}};
+ return {...history,status:'available',error:null,next_to:null,repair_gap:null,unavailable_intervals:[],coverage_audit:{version:2,status:'checked',max_gap_days:14,date_count:ordered.length,first_date:ordered[0],last_date:ordered.at(-1),checked_at}};
 }
 async function extendPublicHistory(ctx:any,currentSeries:PublicSeries,sourceState:any,db:any){
  const result=await extendPublicHistoryCore(ctx,currentSeries,sourceState,db);
@@ -1175,7 +1187,12 @@ async function extendPublicHistoryCore(ctx:any,currentSeries:PublicSeries,source
  if(isin==='IE00B3VXGD32')return {series:currentSeries,history:{...(sourceState.metadata?.history_v1||{}),status:'excluded',next_to:null,error:null}};
  let previous=sourceState.metadata?.history_v1||{};
  const documentedFloor=DOCUMENTED_CLASS_START[isin]||sourceState.metadata?.history_inception||currentSeries.meta?.history_inception||null;
- if(!symbol&&previous.repair_gap){
+ if(!symbol&&(previous.repair_gap||previous.coverage_audit?.status==='source_gaps')){
+  // Re-read the stored dates first: previous annual downloads may already have
+  // filled the gap, leaving only a weekend at the lower window boundary.
+  previous=await auditFundHistoryCoverage(isin,{...previous,status:'available',coverage_audit:null,
+   ...(ctx.retryHistory?{unavailable_intervals:[]}: {})},currentSeries.rows,db);
+  if(!previous.repair_gap)return {series:currentSeries,history:previous};
   const oldest=(await db(`fund_navs?isin=eq.${isin}&select=nav_date&order=nav_date.asc&limit=1`))[0]?.nav_date;
   try{
    if(!oldest)throw Error('Falta la primera cotización para reparar el histórico');
@@ -1295,7 +1312,7 @@ async function handleResolver(req:Request){
  manualFallback=action==='eodhd';const diagnostics:any[]=[];
  if(action==='quota'){
  if(!internal){const owned=await db(`portfolios?user_id=eq.${uid}&active=eq.true&select=id&limit=1`);if(!owned.length)return json({ok:false,error:'PORTFOLIO_OWNER_REQUIRED'},403)}
- const q=await eodQuotaPublic();return json({ok:true,quota:q,server_revision:'HISTORICO-13'});
+ const q=await eodQuotaPublic();return json({ok:true,quota:q,server_revision:'HISTORICO-14'});
  }
  if(!validIsin(isin))return json({ok:false,error:'INVALID_ISIN'},400);
  if(!['public','eodhd'].includes(action))return json({ok:false,error:'INVALID_ACTION'},400);
@@ -1307,7 +1324,7 @@ async function handleResolver(req:Request){
  const found=await publicIdentity(isin),prior=(await db(`funds?isin=eq.${isin}&select=theme,manager&limit=1`))[0];if(!found.fund.manager&&prior?.manager)found.fund.manager=prior.manager;await db('funds?on_conflict=isin',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({...found.fund,...(!prior?{theme:'Sin clasificar'}:{}),active:true,metadata_fetched_at:new Date().toISOString()})});
  if(found.listings.length)await db('instrument_listings?on_conflict=provider_symbol',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify(found.listings)});
  const quote=await initialFundQuote(isin,found,db),age=quote?Math.max(0,Math.round((Date.parse(madridToday())-Date.parse(quote.date))/86400000)):null;
- return json({ok:true,server_revision:'HISTORICO-13',isin,fund:found.fund,listings:found.listings,requires_listing:found.listings.length>0,latest_nav:quote,
+ return json({ok:true,server_revision:'HISTORICO-14',isin,fund:found.fund,listings:found.listings,requires_listing:found.listings.length>0,latest_nav:quote,
   quote_status:quote?{date:quote.date,age_days:age,max_age_days:4,stale:age!==null&&age>4,source:quote.source}:null,
   diagnostics:[{source:found.fund.metadata_source,ok:true,detail:quote?'Identidad y último VL publicado disponibles para crear la posición':'Identidad localizada; todavía no hay un precio publicado disponible'}]});
  }
@@ -1320,7 +1337,7 @@ async function handleResolver(req:Request){
  sourceState=(await db(`instrument_source_state?instrument_key=eq.${encodeURIComponent(key)}&select=*&limit=1`))[0]||{};
  // Metadata-only calls from operation forms never download quotations at startup.
  async function latest(){const path=symbol?`listing_prices?provider_symbol=eq.${encodeURIComponent(symbol)}&select=price_date,price,currency,source,fetched_at&order=price_date.desc&limit=1`:`fund_navs?isin=eq.${isin}&select=nav_date,nav,currency,source,fetched_at&order=nav_date.desc&limit=1`;const r=(await db(path))[0];return r?{date:r.price_date||r.nav_date,nav:Number(r.price??r.nav),currency:r.currency,source:r.source,fetched_at:r.fetched_at}:null}
- async function result(state:any,history:any={}){const q=await latest(),age=q?Math.max(0,Math.round((Date.parse(madridToday())-Date.parse(q.date))/86400000)):null;return json({ok:true,server_revision:'HISTORICO-13',isin,fund:{...fund,provider:state.source_name||fund.data_provider},requires_listing:!symbol&&listings.some((l:any)=>l.instrument_type==='ETF'||l.instrument_type==='STOCK'),listings,selected_listing:listing,latest_nav:q,quote_status:{date:q?.date,age_days:age,max_age_days:4,stale:age!==null&&age>4,refresh_failed:state.status==='failed',fallback_available:state.status==='failed',error:state.error||null,source:state.source_name,last_attempt:state.last_attempt_at,fallback_at:state.fallback_at||null},history:{coverage:state.metadata?.history_v1||null,...history},diagnostics:state.diagnostics||diagnostics})}
+ async function result(state:any,history:any={}){const q=await latest(),age=q?Math.max(0,Math.round((Date.parse(madridToday())-Date.parse(q.date))/86400000)):null;return json({ok:true,server_revision:'HISTORICO-14',isin,fund:{...fund,provider:state.source_name||fund.data_provider},requires_listing:!symbol&&listings.some((l:any)=>l.instrument_type==='ETF'||l.instrument_type==='STOCK'),listings,selected_listing:listing,latest_nav:q,quote_status:{date:q?.date,age_days:age,max_age_days:4,stale:age!==null&&age>4,refresh_failed:state.status==='failed',fallback_available:state.status==='failed',error:state.error||null,source:state.source_name,last_attempt:state.last_attempt_at,fallback_at:state.fallback_at||null},history:{coverage:state.metadata?.history_v1||null,...history},diagnostics:state.diagnostics||diagnostics})}
  if(body.refresh_quote!==true&&action!=='eodhd')return await result(sourceState);
  if(action==='eodhd'&&(internal||sourceState.status!=='failed'))return json({ok:false,error:'EODHD_REQUIRES_SOURCE_FAILURE'},409);
  const owner=crypto.randomUUID();lock=await db('rpc/claim_public_source_v1',{method:'POST',body:JSON.stringify({p_key:key,p_owner:owner})});if(!lock?.acquired)return json({ok:false,error:'UPDATE_IN_PROGRESS',details:'Este instrumento ya se está actualizando. Reintenta en unos minutos.'},409);lock={key,owner};
@@ -1340,7 +1357,7 @@ async function handleResolver(req:Request){
  else throw Error('No hay una fuente pública validada para esta entidad y mercado');
  }
  let historyCoverage=sourceState.metadata?.history_v1||null;
- if(action==='public'){const extended=await extendPublicHistory({isin,symbol,currency,fund,target,listings,listing,endDay,key,owner},series,sourceState,db);series=extended.series;historyCoverage=extended.history;}
+ if(action==='public'){const extended=await extendPublicHistory({isin,symbol,currency,fund,target,listings,listing,endDay,key,owner,retryHistory:body.include_history===true},series,sourceState,db);series=extended.series;historyCoverage=extended.history;}
  // Valid data must be obtained before any replacement of earlier prices.
  series.rows=uniquePoints(series.rows);if(!series.rows.length&&(!current||series.replace))throw Error('La fuente no publicó un VL/cierre válido');
  try{await storeDailyFx(currency,db)}catch(e){diagnostics.push({source:'BCE · cambio a EUR',ok:false,detail:String(e).slice(0,200)})}

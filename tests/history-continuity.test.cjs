@@ -38,9 +38,31 @@ test('H13: repara el hueco intermedio por años y no vuelve a buscar antes de 20
  for(const date of ['2024-01-02','2025-01-02','2026-01-02','2026-10-29'])assert.equal(rows.get(date),10);
  assert.ok(writes.every(x=>x.p_replace===false&&x.p_source==='Financial Times / Morningstar · VL histórico'));
 });
-test('H13: un intervalo vacío o un error real no se declara reparado',async()=>{
- const c=load(true);c.publicResponse=async()=>new Response(ftPage(dwsIsin,'EUR','2012-10-01'));
- const anchors=[{nav_date:'2026-10-29',nav:10},{nav_date:'2026-10-28',nav:10},{nav_date:'2026-10-27',nav:10}];
- c.ftHistoryWindow=async(id,from,to)=>to==='2026-10-29'?anchors.map(x=>({date:x.nav_date,price:x.nav})):[];
- await assert.rejects(c.verifiedFtHistory(dwsIsin,'EUR','2012-10-01','2012-10-01',{repair_gap:{from:'2023-12-15',to:'2026-10-25'}},async()=>anchors),/sin cotizaciones para reparar/);
+test('H14: un intervalo vacío se registra como limitación y sigue incompleto',async()=>{
+ const c=load();c.publicResponse=async()=>new Response(ftPage(dwsIsin,'EUR','2012-10-01'));
+ const rows=[...weekdays('2012-10-01','2024-10-29'),...weekdays('2025-01-03','2026-10-29')];
+ c.ftHistoryWindow=async(id,from,to)=>rows.filter(x=>x.date>=from&&x.date<=to);
+ const db=async p=>{const u=new URL('https://test/'+p),sorted=[...rows];if(u.searchParams.get('order')?.includes('desc'))sorted.reverse();const offset=Number(u.searchParams.get('offset')||0),limit=Number(u.searchParams.get('limit')||1000);return sorted.slice(offset,offset+limit).map(x=>({nav_date:x.date,nav:x.price}))};
+ const state={metadata:{history_inception:'2012-10-01',history_v1:{status:'unavailable',repair_gap:{from:'2024-10-30',to:'2025-01-02'}}}};
+ const r=await c.extendPublicHistory({...context,isin:dwsIsin},recent,state,db);
+ assert.equal(r.history.status,'unavailable');assert.equal(r.history.coverage_audit.status,'source_gaps');assert.equal(r.history.repair_gap,null);assert.match(r.history.error,/2024-10-30 y 2025-01-02/);
+});
+test('H14: el fin de semana residual del Pictet ya recuperado no se vuelve a descargar',async()=>{
+ const c=load(),rows=weekdays('2023-09-08','2026-10-29');let downloads=0;
+ c.verifiedFtHistory=async()=>{downloads++;throw Error('No debe descargar')};
+ const db=async p=>{const offset=Number(new URL('https://test/'+p).searchParams.get('offset')||0);return rows.slice(offset,offset+1000).map(x=>({nav_date:x.date}))};
+ const state={metadata:{history_v1:{status:'unavailable',error:'Error antiguo',repair_gap:{from:'2023-09-09',to:'2026-10-06',next_to:'2023-09-10'}}}};
+ const r=await c.extendPublicHistory({...context,isin:'LU0366536711'},recent,state,db);
+ assert.equal(downloads,0);assert.equal(r.history.status,'available');assert.equal(r.history.error,null);assert.equal(r.history.repair_gap,null);
+});
+test('H14: un hueco vacío en 1994 no bloquea el hueco recuperable de 2020 a 2025',async()=>{
+ const c=load(),rows=[{date:'1994-02-28',price:10},{date:'1994-04-01',price:10},...weekdays('1994-04-04','2020-06-10'),...weekdays('2025-09-22','2026-10-29')];
+ const unavailable_intervals=[{from:'1994-03-01',to:'1994-03-31',source:'FT',checked_at:new Date().toISOString()}];
+ const db=async p=>{const offset=Number(new URL('https://test/'+p).searchParams.get('offset')||0);return rows.slice(offset,offset+1000).map(x=>({nav_date:x.date}))};
+ const r=await c.auditFundHistoryCoverage('ES0114868039',{status:'available',unavailable_intervals},[],db);
+ assert.equal(r.status,'pending');assert.equal(r.repair_gap.from,'2020-06-11');assert.equal(r.repair_gap.to,'2025-09-21');
+});
+test('H14: una excepción de red no se guarda como ausencia de datos de la fuente',async()=>{
+ const c=load();c.publicResponse=async()=>new Response(ftPage(dwsIsin,'EUR','2012-10-01'));c.ftHistoryWindow=async()=>{throw Error('TimeoutError')};
+ await assert.rejects(c.verifiedFtHistory(dwsIsin,'EUR','2012-10-01','2012-10-01',{repair_gap:{from:'2024-10-30',to:'2025-01-02'}},async()=>[1,2,3].map(n=>({nav_date:'2026-10-'+(26+n),nav:10}))),/TimeoutError/);
 });

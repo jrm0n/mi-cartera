@@ -1,0 +1,19 @@
+HISTORICO-14 — 31/10/2026
+
+Corrige la recuperación de huecos sin cambiar las fórmulas de valoración ni las operaciones.
+
+- Antes de continuar una recuperación, vuelve a comprobar las fechas guardadas. Un fin de semana residual después de descargar varios años ya no genera un error de histórico incompleto.
+- Cuando FT responde correctamente pero no publica cotizaciones en un intervalo, conserva esa limitación de forma explícita y continúa buscando otros huecos recuperables. No inventa precios ni declara completo un histórico con datos ausentes.
+- Distingue los intervalos sin datos de los fallos de red. Revisa automáticamente las limitaciones pasados 30 días; una solicitud manual de histórico permite volver a contrastarlas antes.
+- Auditoría de continuidad v2. Los históricos comprobados con la versión anterior se revisan de nuevo.
+
+Comprobaciones:
+75 pruebas automáticas superadas, con casos para el fin de semana del Pictet, intervalos vacíos, recuperación posterior a un hueco no publicado y errores de red.
+
+Diagnóstico de los avisos recibidos:
+- Pictet LU0366536711: las fechas guardadas ya no presentan huecos superiores a 14 días. El error restante procedía del sábado 09/09/2023 y domingo 10/09/2023.
+- Bankinter Capital Plus ES0114868039: FT no publica marzo de 1994 en la consulta contrastada; ese tramo bloqueaba también la recuperación de junio de 2020 a septiembre de 2025.
+- Schroder Taiwanese Equity LU0270816068: tanto FT como la consulta de histórico de Bankinter devuelven vacío el intervalo 30/10/2024–02/01/2025. Sigue siendo una limitación pendiente de las fuentes consultadas.
+- DWS Brazilian Equities LU0616856935: FT confirma el VL 226,90 del 23/10/2026 y 169,67 del 26/10/2026. No se modifica el salto ni se elimina el aviso sin documentación que justifique un ajuste.
+
+Cambio de servidor. La interfaz permanece en v0.16.13.
