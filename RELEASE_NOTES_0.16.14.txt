@@ -1,0 +1,19 @@
+Mi Cartera v0.16.14 — 03/11/2026
+
+Problema: Gestión repetía los huecos históricos conocidos como error rojo y aviso naranja, y ofrecía reintentar una descarga incluso para saltos de precio cuya causa no era una descarga fallida.
+
+Cambios:
+- Los intervalos que la fuente ya ha comprobado sin datos se muestran una sola vez, en naranja, como limitación histórica. Conservan fechas y estado de cobertura incompleta.
+- Los errores de red, cola o descarga siguen en rojo y mantienen el reintento.
+- El salto de VL de DWS Brasil sigue visible y pendiente de explicación. Se añade acceso a la ficha oficial; no se alteran precios ni fórmulas.
+- La versión de la caché de la PWA cambia para distribuir estos ajustes.
+
+Reparación de datos en Supabase:
+Schroder Taiwanese Equity A1 Accumulation USD, LU0270816068: recuperadas 41 cotizaciones de 30/10/2024 a 02/01/2025 desde MarketScreener, ficha 103239468 en USD. Validación de ISIN y divisa, tres VL recientes comunes y coincidencia de los dos extremos con la serie guardada (tolerancia 0,1 % por redondeo). Se conservan los VL existentes mediante ON CONFLICT DO NOTHING. Auditoría posterior: 4.529 cotizaciones y ningún hueco superior a 14 días. El criterio de 14 días no certifica todas las sesiones individuales.
+La reparación está registrada en maintenance/2026-11-03-taiwan-gap.sql y en los metadatos de cobertura del instrumento.
+
+Pendiente:
+- Bankinter Capital Plus: marzo de 1994 no recuperado; se conserva la limitación explícita. El dato medio publicado en BOE no se sustituye por cotizaciones diarias.
+- DWS Brasil: la ficha oficial confirma 170,37 EUR el 29/10/2026, pero no se ha localizado una explicación documentada del salto del 26/10/2026. No se declara resuelto ni se ajusta la serie.
+
+Verificación: 81 pruebas automáticas superadas antes de publicar; se incluyen controles para conservar errores reales y para no alterar precios al presentar avisos.
