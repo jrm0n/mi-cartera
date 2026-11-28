@@ -1,5 +1,5 @@
 import {createHash} from "node:crypto";
-// HISTORICO-15: continuidad entre bloques y reparación de huecos internos.
+// HISTORICO-16: cierre diario oficial de Tradegate y servicio público MDS de Xetra.
 // HISTORICO-11: cotizaciones recientes y recuperación anterior independiente de las compras.
 // Sustituir el código completo de resolve-fund en Supabase.
 
@@ -693,12 +693,64 @@ async function guinnessSeries(isin:string,currency:string,from:string,to:string,
 }
 const XETRA_PUBLIC_SALT='af5a8d16eb5dc49f8a72b26fd9185475c7a';
 async function xetraJson(path:string,params:any){const u=new URL('https://api.live.deutsche-boerse.com/v1/data/'+path);for(const[k,v]of Object.entries(params))u.searchParams.set(k,String(v));const date=new Date().toISOString().slice(0,19)+'Z',minute=date.replace(/[-:T]/g,'').slice(0,12);const md5=(s:string)=>createHash('md5').update(s).digest('hex');return await publicJson(u.href,{headers:{Referer:'https://live.deutsche-boerse.com/','Client-Date':date,'X-Client-TraceId':md5(date+u.href+XETRA_PUBLIC_SALT),'X-Security':md5(minute)}})}
+async function xetraMdsRows(isin:string,currency:string,from:string,to:string){
+ const url='https://api.live.deutsche-boerse.com/v1/mdstokenservice/token',now=new Date().toISOString();
+ const trace=createHash('sha256').update('/mdstokenservice/token@'+now+'W'+'ea65e63f-b88f-414f-b1a9-e035263c8b0f').digest('hex');
+ const auth=await publicJson(url,{headers:{Referer:'https://live.deutsche-boerse.com/','X-Request-Datetime':now,'X-Request-Trace-ID':trace}});
+ if(typeof auth?.token!=='string')throw Error('XETRA: no se obtuvo acceso público a datos diferidos');
+ return await new Promise<PublicPoint[]>((resolve,reject)=>{
+  const socket=new WebSocket('wss://api.live.deutsche-boerse.com/v1/mds/ws'),rows:PublicPoint[]=[];let finished=false,marketstate:any=null;
+  const complete=(error:any=null)=>{if(finished)return;finished=true;clearTimeout(timer);try{socket.close()}catch{}if(error)reject(error);else try{resolve(uniquePoints(rows).filter(x=>x.date>=from&&x.date<=to))}catch(e){reject(e)}};
+  const timer=setTimeout(()=>complete(Error('XETRA: tiempo de espera del histórico oficial agotado')),45000);
+  const send=(data:any)=>socket.send(JSON.stringify(data));
+  socket.onopen=()=>send({requestId:'auth',subscribeAuthentication:auth});
+  socket.onerror=()=>complete(Error('XETRA: conexión con el servicio oficial no disponible'));
+  socket.onclose=()=>{if(!finished)complete(Error('XETRA: conexión cerrada antes de completar el histórico'))};
+  socket.onmessage=event=>{try{
+   const d=JSON.parse(String(event.data));if(d.isError)throw Error('XETRA: el servicio oficial rechazó la consulta');
+   if(d.requestId==='auth'&&d.dataAuthentication){if(!(d.dataAuthentication.secondsToLive>30))throw Error('XETRA: sesión pública sin vigencia suficiente');send({requestId:'identity',listMarketstates:{marketstateQueries:['DELAYED['+isin+','+currency+'@ETR]']}})}
+   if(d.requestId==='identity'){
+    if(d.dataMarketstate){const state=d.dataMarketstate;if(state.instrumentId!==isin||state.sourceId!=='ETR'||state.currency!==currency||state.marketstateId!==isin+','+currency+'@ETR')throw Error('XETRA: ISIN, mercado o divisa de la respuesta no coinciden');marketstate=state}
+    if(d.isComplete){if(!marketstate)throw Error('XETRA: instrumento no localizado en el mercado solicitado');send({requestId:'history',listTimeseries:{resolution:'1D',marketstateId:marketstate.marketstateId,start:from+'T00:00:00.000Z',end:to+'T23:59:59.999Z',cleanSplits:false,cleanDividends:false,cleanDistributions:false,cleanSubscriptions:false,quality:'DELAYED'}})}
+   }
+   if(d.requestId==='history'){
+    if(d.dataTimeseries){if(!marketstate)throw Error('XETRA: histórico sin identidad contrastada');const point=d.dataTimeseries;rows.push({date:checkedDate(point.date),price:checkedPrice(point.close)});if(rows.length>10000)throw Error('XETRA: intervalo demasiado grande')}
+    if(d.isComplete)complete();
+   }
+  }catch(e){complete(e)}};
+ });
+}
 async function xetraSeries(isin:string,currency:string,symbol:string,from:string,to:string):Promise<PublicSeries>{
  const info=await xetraJson('instrument_information',{isin});if(info.isin!==isin||!info.mics?.includes('XETR'))throw Error('XETRA: identidad o mercado no localizado');checkCurrency(info.mainCurrency,currency);if(symbol!==info.exchangeSymbol+'.XETRA')throw Error('XETRA: el símbolo no corresponde al ISIN');
- const rows:PublicPoint[]=[];let offset=0,total=0;do{const d=await xetraJson('price_history',{isin,mic:'XETR',minDate:from,maxDate:to,cleanSplit:false,cleanPayout:false,cleanSubscriptionRights:false,limit:250,offset});if(d.isin!==isin||!Array.isArray(d.data)||!Number.isInteger(d.totalCount)||d.totalCount<0)throw Error('XETRA: histórico no válido');if(offset&&d.totalCount!==total)throw Error('XETRA: histórico cambió durante la paginación');total=d.totalCount;if(!d.data.length&&offset<total)throw Error('XETRA: paginación incompleta');for(const x of d.data)rows.push({date:checkedDate(x.date),price:checkedPrice(x.close)});offset+=d.data.length;if(offset>10000)throw Error('XETRA: intervalo demasiado grande')}while(offset<total);
- if(rows.length!==total||uniquePoints(rows).length!==total)throw Error('XETRA: histórico incompleto o duplicado');return{source:'Deutsche Börse · cierre XETRA',url:'https://live.deutsche-boerse.com/en/etf/'+info.slug,currency,name:info.instrumentName?.originalValue,rows:uniquePoints(rows).filter(x=>x.date>=from&&x.date<=to)};
+ const rows=await xetraMdsRows(isin,currency,from,to);
+ return{source:'Deutsche Börse · cierre XETRA',url:'https://live.deutsche-boerse.com/en/etf/'+info.slug,currency,name:info.instrumentName?.originalValue,rows,meta:{xetra_api:'mds-public-delayed'}};
 }
 function msPoints(d:any){if(d?.error||!Array.isArray(d.data))throw Error('MarketScreener: histórico no válido');return uniquePoints(d.data.map((r:any)=>{const date=String(r[0]||'').match(/data-date=['"](\d{4}-\d{2}-\d{2})['"]/)?.[1];if(!date)throw Error('MarketScreener: falta fecha explícita');return{date:checkedDate(date),price:checkedPrice(typeof r[4]==='number'?r[4]:String(r[4]).replace(/,/g,''))}}))}
+const msPublicCookies=new Map<string,string>();
+function msRefreshTarget(html:string,url:string){
+ const meta=[...html.matchAll(/<meta\b[^>]*>/gi)].find(m=>/http-equiv\s*=\s*["']refresh["']/i.test(m[0]))?.[0];
+ const content=meta?.match(/content\s*=\s*"([^"<>]+)"/i)?.[1]||meta?.match(/content\s*=\s*'([^'<>]+)'/i)?.[1];
+ const match=content&&decodeHtml(content).match(/^\s*(\d+)\s*;\s*url\s*=\s*(.+?)\s*$/i);
+ if(!match)return null;
+ const next=new URL(match[2].replace(/^['"]|['"]$/g,''),url),previous=new URL(url);
+ if(next.origin!==previous.origin||next.pathname!==previous.pathname)throw Error('MarketScreener: redirección intermedia inesperada');
+ const wait=Number(match[1]);if(wait>10)throw Error('MarketScreener: espera intermedia demasiado larga');
+ return {url:next.href,wait};
+}
+async function msPublicResponse(url:string,options:RequestInit={}){
+ let target=url;
+ for(let attempt=0;attempt<3;attempt++){
+  const headers={...PUBLIC_HEADERS,...options.headers,...(msPublicCookies.size?{Cookie:[...msPublicCookies].map(([k,v])=>k+'='+v).join('; ')}:{})};
+  const response=await fetch(target,{...options,headers,signal:AbortSignal.timeout(20000)});
+  if(!response.ok)throw Error('MarketScreener HTTP '+response.status);
+  for(const cookie of (response.headers as any).getSetCookie?.()||[]){const first=cookie.split(';')[0],at=first.indexOf('=');if(at>0)msPublicCookies.set(first.slice(0,at),first.slice(at+1))}
+  const html=await response.clone().text(),refresh=msRefreshTarget(html,target);
+  if(!refresh)return response;
+  if(attempt===2)throw Error('MarketScreener: la página sigue en espera de redirección');
+  await new Promise(resolve=>setTimeout(resolve,refresh.wait*1000));target=refresh.url;
+ }
+ throw Error('MarketScreener: no se completó la sesión pública');
+}
 function msListingIdentity(html:string,isin:string,currency:string,market:string){
  const title=decodeHtml(html.match(/<title>([\s\S]*?)<\/title>/i)?.[1]||'');
  if(!html.trim()||/access denied|request blocked|attention required/i.test(title))throw Error('MarketScreener: acceso automatizado bloqueado desde el servidor');
@@ -711,14 +763,14 @@ function msListingIdentity(html:string,isin:string,currency:string,market:string
  return {code,name:title.split(' - ')[0]};
 }
 async function msListingWindow(code:string,url:string,end:string){
- const d=await publicJson('https://www.marketscreener.com/api/quotes/historical/'+code,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',Referer:url},body:new URLSearchParams({dateSearch:end}).toString()});
+ const d=await(await msPublicResponse('https://www.marketscreener.com/api/quotes/historical/'+code,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',Referer:url},body:new URLSearchParams({dateSearch:end}).toString()})).json();
  const rows=msPoints(d);if(rows.some(x=>x.date>end))throw Error('MarketScreener: fecha posterior a la solicitada');return rows;
 }
 async function tradegateSeries(isin:string,currency:string,from:string,to:string,meta:any):Promise<PublicSeries>{
  checkCurrency('EUR',currency);let url=meta?.ms_url;
  const candidates:string[]=url?[url]:await discoverMarketScreenerTradegatePage(isin,PUBLIC_HEADERS);
  let identity:any=null,identityError='';for(const c of candidates){if(!/^https:\/\/(?:www\.)?marketscreener\.com\/quote\//.test(c))continue;
-  const html=await(await publicResponse(c)).text();try{identity=msListingIdentity(html,isin,currency,'Tradegate');url=c;break}catch(error){identityError=String(error)}}
+  const html=await(await msPublicResponse(c)).text();try{identity=msListingIdentity(html,isin,currency,'Tradegate');url=c;break}catch(error){identityError=String(error)}}
  if(!identity)throw Error(identityError.includes('acceso automatizado bloqueado')?identityError.replace(/^Error: /,''):'Tradegate: histórico para este ISIN y mercado no localizado');
  const rows:PublicPoint[]=[];let cursor=to;
  for(let attempt=0;cursor>=from&&attempt<40;attempt++){
@@ -737,7 +789,7 @@ async function xetraSeriesWithFallback(isin:string,currency:string,symbol:string
   if(series)return series;throw Error(reason);
  }
  const url='https://www.marketscreener.com/quote/etf/VANECK-QUANTUM-COMPUTING--189259112/quotes/';
- const identity=msListingIdentity(await(await publicResponse(url)).text(),isin,currency,'Xetra');
+ const identity=msListingIdentity(await(await msPublicResponse(url)).text(),isin,currency,'Xetra');
  const anchors=await db(`listing_prices?provider_symbol=eq.${encodeURIComponent(symbol)}&select=price_date,price&order=price_date.desc&limit=6`);
  if(!Array.isArray(anchors)||anchors.length<3)throw Error('XETRA: faltan tres cierres para contrastar la alternativa');
  const check=await msListingWindow(identity.code,url,anchors[0].price_date),byDate=new Map(check.map(x=>[x.date,x.price]));let matches=0;
@@ -749,6 +801,26 @@ async function xetraSeriesWithFallback(isin:string,currency:string,symbol:string
  const points=uniquePoints(rows).filter(x=>x.date>=from&&x.date<=to);
  if(!points.length||points.at(-1)!.date<shiftDay(to,-4))throw Error('XETRA: la alternativa tampoco devuelve cierres recientes');
  return {source:'MarketScreener · cierre XETRA',url,currency,name:identity.name,rows:points,meta:{xetra_fallback_url:url,primary_source_error:reason}};
+}
+function parseTradegateClosedSnapshot(html:string,isin:string,currency:string,today=madridToday()){
+ const identity=[...html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)].map(row=>[...row[1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map(cell=>decodeHtml(cell[1]).trim())).filter(cells=>cells.length===4&&cells[2]===isin);
+ if(identity.length!==1||identity[0][3]!==currency)throw Error('Tradegate: ISIN o moneda de la ficha oficial no coinciden');
+ const date=html.match(/id=["']rt_datum["'][^>]*>\s*(\d{2})\/(\d{2})\/(\d{4})/i);
+ const raw=html.match(/id=["']last["'][^>]*>\s*([0-9.,]+)/i)?.[1];
+ if(!date||!raw)throw Error('Tradegate: fecha o último precio oficial no localizados');
+ const day=checkedDate(date[3]+'-'+date[2]+'-'+date[1]),price=checkedPrice(parseDecimal(raw));
+ return {date:day,price,closed:day<today};
+}
+async function tradegateRecentSeries(isin:string,currency:string,from:string,to:string,meta:any,db:any):Promise<PublicSeries>{
+ checkCurrency('EUR',currency);const url='https://www.tradegatebsx.com/orderbuch.php?isin='+encodeURIComponent(isin)+'&lang=en';
+ let reason='';try{
+  const snapshot=parseTradegateClosedSnapshot(await(await publicResponse(url)).text(),isin,currency);
+  if(snapshot.closed&&snapshot.date>=from&&snapshot.date<=to&&snapshot.date>=shiftDay(to,-4))return {source:'Tradegate BSX · último cierre oficial',url,currency,rows:[{date:snapshot.date,price:snapshot.price}],meta:{official_tradegate_snapshot:true}};
+  const previous=(await db(`listing_prices?provider_symbol=eq.${encodeURIComponent('TRADEGATE:'+isin)}&select=price_date&order=price_date.desc&limit=1`))[0];
+  if(snapshot.date>to&&previous?.price_date>=shiftDay(to,-4))return {source:'Tradegate BSX · último cierre oficial',url,currency,rows:[],meta:{official_tradegate_snapshot:true,intraday_price_ignored:snapshot.date}};
+  reason='Tradegate: no se publicó un cierre reciente del intervalo solicitado';
+ }catch(e){reason=String(e).replace(/https?:\/\/[^\s]+/g,'[proveedor]').slice(0,180)}
+ try{return await tradegateSeries(isin,currency,from,to,meta)}catch(e){throw Error(reason+' · '+String(e).slice(0,160))}
 }
 // XLSX público de Santander. Lectura ZIP/XML sin dependencias descargadas en producción.
 async function unzipPublicXlsx(buffer:ArrayBuffer){const a=new Uint8Array(buffer),v=new DataView(buffer),files=new Map<string,string>();let e=a.length-22;while(e>=Math.max(0,a.length-65557)&&v.getUint32(e,true)!==0x06054b50)e--;if(e<0)throw Error('Santander: XLSX no válido');let p=v.getUint32(e+16,true);const count=v.getUint16(e+10,true);if(count>100)throw Error('Santander: archivo inesperado');for(let i=0;i<count;i++){if(v.getUint32(p,true)!==0x02014b50)throw Error('Santander: ZIP no válido');const method=v.getUint16(p+10,true),size=v.getUint32(p+20,true),rawsize=v.getUint32(p+24,true),nl=v.getUint16(p+28,true),el=v.getUint16(p+30,true),cl=v.getUint16(p+32,true),offset=v.getUint32(p+42,true),name=new TextDecoder().decode(a.slice(p+46,p+46+nl));if(rawsize>8e6)throw Error('Santander: archivo demasiado grande');const start=offset+30+v.getUint16(offset+26,true)+v.getUint16(offset+28,true);if(name==='xl/sharedStrings.xml'||name==='xl/worksheets/sheet1.xml'){const bytes=a.slice(start,start+size);let out:ArrayBuffer;if(method===8)out=await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();else if(method===0)out=bytes.buffer;else throw Error('Santander: compresión no soportada');if(out.byteLength!==rawsize)throw Error('Santander: ZIP incompleto');files.set(name,new TextDecoder().decode(out))}p+=46+nl+el+cl}return files}
@@ -1364,7 +1436,7 @@ async function handleResolver(req:Request){
  manualFallback=action==='eodhd';const diagnostics:any[]=[];
  if(action==='quota'){
  if(!internal){const owned=await db(`portfolios?user_id=eq.${uid}&active=eq.true&select=id&limit=1`);if(!owned.length)return json({ok:false,error:'PORTFOLIO_OWNER_REQUIRED'},403)}
- const q=await eodQuotaPublic();return json({ok:true,quota:q,server_revision:'HISTORICO-15'});
+ const q=await eodQuotaPublic();return json({ok:true,quota:q,server_revision:'HISTORICO-16'});
  }
  if(!validIsin(isin))return json({ok:false,error:'INVALID_ISIN'},400);
  if(!['public','eodhd'].includes(action))return json({ok:false,error:'INVALID_ACTION'},400);
@@ -1376,7 +1448,7 @@ async function handleResolver(req:Request){
  const found=await publicIdentity(isin),prior=(await db(`funds?isin=eq.${isin}&select=theme,manager&limit=1`))[0];if(!found.fund.manager&&prior?.manager)found.fund.manager=prior.manager;await db('funds?on_conflict=isin',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({...found.fund,...(!prior?{theme:'Sin clasificar'}:{}),active:true,metadata_fetched_at:new Date().toISOString()})});
  if(found.listings.length)await db('instrument_listings?on_conflict=provider_symbol',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify(found.listings)});
  const quote=await initialFundQuote(isin,found,db),age=quote?Math.max(0,Math.round((Date.parse(madridToday())-Date.parse(quote.date))/86400000)):null;
- return json({ok:true,server_revision:'HISTORICO-15',isin,fund:found.fund,listings:found.listings,requires_listing:found.listings.length>0,latest_nav:quote,
+ return json({ok:true,server_revision:'HISTORICO-16',isin,fund:found.fund,listings:found.listings,requires_listing:found.listings.length>0,latest_nav:quote,
   quote_status:quote?{date:quote.date,age_days:age,max_age_days:4,stale:age!==null&&age>4,source:quote.source}:null,
   diagnostics:[{source:found.fund.metadata_source,ok:true,detail:quote?'Identidad y último VL publicado disponibles para crear la posición':'Identidad localizada; todavía no hay un precio publicado disponible'}]});
  }
@@ -1389,7 +1461,7 @@ async function handleResolver(req:Request){
  sourceState=(await db(`instrument_source_state?instrument_key=eq.${encodeURIComponent(key)}&select=*&limit=1`))[0]||{};
  // Metadata-only calls from operation forms never download quotations at startup.
  async function latest(){const path=symbol?`listing_prices?provider_symbol=eq.${encodeURIComponent(symbol)}&select=price_date,price,currency,source,fetched_at&order=price_date.desc&limit=1`:`fund_navs?isin=eq.${isin}&select=nav_date,nav,currency,source,fetched_at&order=nav_date.desc&limit=1`;const r=(await db(path))[0];return r?{date:r.price_date||r.nav_date,nav:Number(r.price??r.nav),currency:r.currency,source:r.source,fetched_at:r.fetched_at}:null}
- async function result(state:any,history:any={}){const q=await latest(),age=q?Math.max(0,Math.round((Date.parse(madridToday())-Date.parse(q.date))/86400000)):null;return json({ok:true,server_revision:'HISTORICO-15',isin,fund:{...fund,provider:state.source_name||fund.data_provider},requires_listing:!symbol&&listings.some((l:any)=>l.instrument_type==='ETF'||l.instrument_type==='STOCK'),listings,selected_listing:listing,latest_nav:q,quote_status:{date:q?.date,age_days:age,max_age_days:4,stale:age!==null&&age>4,refresh_failed:state.status==='failed',fallback_available:state.status==='failed',error:state.error||null,source:state.source_name,last_attempt:state.last_attempt_at,fallback_at:state.fallback_at||null},history:{coverage:state.metadata?.history_v1||null,...history},diagnostics:state.diagnostics||diagnostics})}
+ async function result(state:any,history:any={}){const q=await latest(),age=q?Math.max(0,Math.round((Date.parse(madridToday())-Date.parse(q.date))/86400000)):null;return json({ok:true,server_revision:'HISTORICO-16',isin,fund:{...fund,provider:state.source_name||fund.data_provider},requires_listing:!symbol&&listings.some((l:any)=>l.instrument_type==='ETF'||l.instrument_type==='STOCK'),listings,selected_listing:listing,latest_nav:q,quote_status:{date:q?.date,age_days:age,max_age_days:4,stale:age!==null&&age>4,refresh_failed:state.status==='failed',fallback_available:state.status==='failed',error:state.error||null,source:state.source_name,last_attempt:state.last_attempt_at,fallback_at:state.fallback_at||null},history:{coverage:state.metadata?.history_v1||null,...history},diagnostics:state.diagnostics||diagnostics})}
  if(body.refresh_quote!==true&&action!=='eodhd')return await result(sourceState);
  if(action==='eodhd'&&(internal||sourceState.status!=='failed'))return json({ok:false,error:'EODHD_REQUIRES_SOURCE_FAILURE'},409);
  const owner=crypto.randomUUID();lock=await db('rpc/claim_public_source_v1',{method:'POST',body:JSON.stringify({p_key:key,p_owner:owner})});if(!lock?.acquired)return json({ok:false,error:'UPDATE_IN_PROGRESS',details:'Este instrumento ya se está actualizando. Reintenta en unos minutos.'},409);lock={key,owner};
@@ -1400,7 +1472,7 @@ async function handleResolver(req:Request){
  }else{
  const meta=sourceState.metadata||{};
  if(target.institutions.includes('KUTXABANK')||/KUTXABANK/i.test(fund.manager||''))series=await kutxaSeries(isin,currency,from,!!sourceState.initialized);
- else if(symbol.startsWith('TRADEGATE:'))series=await tradegateSeries(isin,currency,from,to,meta);
+ else if(symbol.startsWith('TRADEGATE:'))series=await tradegateRecentSeries(isin,currency,from,to,meta,db);
  else if(symbol.endsWith('.XETRA'))series=await xetraSeriesWithFallback(isin,currency,symbol,from,to,db);
  else if(isin==='ES0113900J37'&&symbol==='SAN.MC')series=await santanderSeries(isin,currency,from,to);
  else if(/GUINNESS/i.test((fund.manager||'')+' '+(fund.name||'')))series=await guinnessSeries(isin,currency,from,to,meta);

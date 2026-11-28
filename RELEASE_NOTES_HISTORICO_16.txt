@@ -1,0 +1,19 @@
+HISTORICO-16 — 28/11/2026
+Corrección del descargador de Quantum y Semiconductores.
+
+Quantum / QUTM.XETRA
+El endpoint antiguo price_history de Deutsche Börse dejó de incorporar los cierres posteriores al 10/11/2026. Se sustituye su lectura por el servicio público MDS que usa actualmente la web oficial. La sesión anónima utiliza datos diferidos; se valida ISIN, mercado ETR, divisa y finalización de la respuesta antes de guardar la serie diaria. No se aplican ajustes por dividendos, splits ni derechos.
+
+Semiconductores / Tradegate
+Se utiliza como fuente diaria el último precio publicado en la ficha oficial de Tradegate BSX, solamente si su fecha ya ha terminado. El precio de una sesión en curso se descarta; se conserva el cierre anterior si sigue siendo válido. Se mantiene el lector histórico secundario como alternativa, sin cambiar de ISIN, mercado o divisa.
+
+MarketScreener
+La lectura desde Supabase recibía una página intermedia de espera y después HTTP 403. Se reconoce la espera pública, se mantienen sus cookies y se acotan las redirecciones; los dos lectores diarios pasan a fuentes oficiales y ya no dependen de que esa ficha secundaria esté accesible.
+
+Verificación real en producción
+- IE0007Y8Y157: descarga desde Supabase correcta, status ok, error null; fuente Deutsche Börse, cierre 27/11/2026.
+- IE00BMC38736: descarga desde Supabase correcta, status ok, error null; fuente Tradegate BSX, cierre 27/11/2026.
+- El cierre oficial de Semiconductores del 27/11/2026 es 74,16 EUR, frente a los 73,79 EUR de la descarga secundaria anterior. Se guarda el cierre publicado por el propio mercado.
+- 99 pruebas automáticas superadas, incluidas validación de identidad, rechazo de otros mercados, respuestas incompletas, precios no válidos y descarte del intradía.
+
+La interfaz permanece en v0.16.15. No requiere reinstalar ni cambios de esquema SQL. El límite de Bankinter desde 01/01/2000 se mantiene.
