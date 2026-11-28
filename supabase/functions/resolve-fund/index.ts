@@ -700,7 +700,8 @@ async function xetraSeries(isin:string,currency:string,symbol:string,from:string
 }
 function msPoints(d:any){if(d?.error||!Array.isArray(d.data))throw Error('MarketScreener: histórico no válido');return uniquePoints(d.data.map((r:any)=>{const date=String(r[0]||'').match(/data-date=['"](\d{4}-\d{2}-\d{2})['"]/)?.[1];if(!date)throw Error('MarketScreener: falta fecha explícita');return{date:checkedDate(date),price:checkedPrice(typeof r[4]==='number'?r[4]:String(r[4]).replace(/,/g,''))}}))}
 function msListingIdentity(html:string,isin:string,currency:string,market:string){
- const title=decodeHtml(html.match(/<title>([\s\S]*?)<\/title>/)?.[1]||'');
+ const title=decodeHtml(html.match(/<title>([\s\S]*?)<\/title>/i)?.[1]||'');
+ if(!html.trim()||/access denied|request blocked|attention required/i.test(title))throw Error('MarketScreener: acceso automatizado bloqueado desde el servidor');
  const native=html.match(/<span[^>]*data-field=["']last["'][^>]*>[\s\S]{0,160}?<\/span>\s*<sup>\s*<span\b[^>]*>\s*([A-Z]{3})\s*<\/span>/)?.[1];
  if(!decodeHtml(html).includes(isin)||!new RegExp('\\b'+market+'\\b','i').test(title)||native!==currency)throw Error('MarketScreener: ISIN, mercado o divisa no coinciden');
  const marker=html.match(/data-fct-name=["']historicalDataTable["'][^>]*data-fct-attr=["']([^"']+)/);
@@ -716,9 +717,9 @@ async function msListingWindow(code:string,url:string,end:string){
 async function tradegateSeries(isin:string,currency:string,from:string,to:string,meta:any):Promise<PublicSeries>{
  checkCurrency('EUR',currency);let url=meta?.ms_url;
  const candidates:string[]=url?[url]:await discoverMarketScreenerTradegatePage(isin,PUBLIC_HEADERS);
- let identity:any=null;for(const c of candidates){if(!/^https:\/\/(?:www\.)?marketscreener\.com\/quote\//.test(c))continue;
-  const html=await(await publicResponse(c)).text();try{identity=msListingIdentity(html,isin,currency,'Tradegate');url=c;break}catch{}}
- if(!identity)throw Error('Tradegate: histórico para este ISIN y mercado no localizado');
+ let identity:any=null,identityError='';for(const c of candidates){if(!/^https:\/\/(?:www\.)?marketscreener\.com\/quote\//.test(c))continue;
+  const html=await(await publicResponse(c)).text();try{identity=msListingIdentity(html,isin,currency,'Tradegate');url=c;break}catch(error){identityError=String(error)}}
+ if(!identity)throw Error(identityError.includes('acceso automatizado bloqueado')?identityError.replace(/^Error: /,''):'Tradegate: histórico para este ISIN y mercado no localizado');
  const rows:PublicPoint[]=[];let cursor=to;
  for(let attempt=0;cursor>=from&&attempt<40;attempt++){
   const batch=await msListingWindow(identity.code,url,cursor);if(!batch.length)break;rows.push(...batch);cursor=shiftDay(batch[0].date,-1);

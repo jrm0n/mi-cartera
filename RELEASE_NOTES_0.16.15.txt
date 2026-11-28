@@ -14,5 +14,7 @@ Gestión
 Se evita repetir el mismo error una segunda vez como error HTTP del trabajo. Los errores distintos se conservan.
 
 Validación
-90 pruebas automáticas superadas. Incluyen el límite de 2000, huecos posteriores al límite, rechazo de otras divisas o mercados, validación de tres cierres, rechazo de discrepancias y conservación del lector oficial cuando está actualizado.
+91 pruebas automáticas superadas. Incluyen el límite de 2000, huecos posteriores al límite, rechazo de otras divisas o mercados, validación de tres cierres, rechazo de discrepancias y conservación del lector oficial cuando está actualizado.
 Pruebas reales con las fuentes para ambos ETF, sin modificar operaciones ni fórmulas de valoración.
+
+Verificación posterior en producción: MarketScreener bloquea las consultas desde Supabase (Access Denied), aunque permite las consultas locales. Se recuperan los cierres comprobados hasta 27/11/2026 con procedencia y solapamiento verificados, conservando el estado de fallo de la alimentación automática. La corrección del lector no elimina ese bloqueo externo. La automatización de ambos ETF queda pendiente; no se declara resuelta.
