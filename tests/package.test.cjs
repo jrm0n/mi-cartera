@@ -16,19 +16,19 @@ test('la página carga los scripts en el orden requerido y la PWA los incluye', 
     assert.ok(worker.includes(`'./${script}'`), `${script} falta en la caché PWA`);
     previous = index;
   }
-  assert.equal(JSON.parse(read('version.json')).appVersion, '0.16.14');
+  assert.equal(JSON.parse(read('version.json')).appVersion, '0.16.15');
   assert.ok(html.includes('href="privacy.css"'));
   assert.ok(worker.includes("'./privacy.css'"));
   assert.ok(html.includes('id="privacyBtn"'));
   assert.ok(fs.existsSync(path.join(root,'privacy.css')));
   assert.ok(read('supabase/functions/resolve-fund/index.ts').includes('auditFundHistoryCoverage'));
-  assert.ok(read('supabase/functions/resolve-fund/index.ts').includes("server_revision:'HISTORICO-14'"));
+  assert.ok(read('supabase/functions/resolve-fund/index.ts').includes("server_revision:'HISTORICO-15'"));
   assert.ok(fs.existsSync(path.join(root, 'supabase/functions/resolve-fund/providers.ts')));
   assert.ok(read('016_restore_user_backup_v0.12.0.sql').includes('create or replace function public.restore_user_backup_v1'));
   assert.ok(html.includes('id="restoreBackupBtn"'));
   assert.ok(html.includes('data-page="access"'));
   assert.ok(html.includes('class="access-brand"'));
-  assert.ok(html.includes('id="accessVersionLabel">v0.16.14'));
+  assert.ok(html.includes('id="accessVersionLabel">v0.16.15'));
   assert.ok(html.includes('body:has(#page-access.active) .portfolio-head{display:none!important}'));
   assert.ok(read('017_portfolio_viewers_v0.13.0.sql').includes('create policy operations_select_viewers'));
 });

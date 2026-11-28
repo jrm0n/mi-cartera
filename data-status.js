@@ -61,6 +61,11 @@ function dataHistoryMessages(history,isin,today=dataToday()){
  const errors=history?.error?[refreshSafeDetail(history.error)]:[];
  return {errors,warnings:history?.status==='unavailable'&&!errors.length?['El histórico permanece incompleto según la fuente.']:[],limitation:false};
 }
+function dataDistinctErrors(errors){
+ const norm=value=>String(value).replace(/^Error:\s*/i,'').trim();
+ const unique=[...new Set(errors)];
+ return unique.filter((value,index)=>!unique.some((other,j)=>j!==index&&norm(other).length>=20&&norm(value)!==norm(other)&&norm(value).includes(norm(other))));
+}
 function dataInstrumentRows(filter=dataStatusPortfolio){
  if(dataStatusUser!==session?.user?.id){dataStatusSnapshot=null;dataStatusError='';dataStatusUser=session?.user?.id}
  const snapshot=dataPositionSnapshot(),accounts=new Map(snapshot.accounts.map(a=>[a.id,a])),portfolios=new Map(snapshot.portfolios.map(p=>[p.id,p.name])),map=new Map();
@@ -84,12 +89,13 @@ function dataInstrumentRows(filter=dataStatusPortfolio){
   else if(x.current&&(Date.parse(dataToday())-Date.parse(date))/86400000>4)warnings.push(`Último precio con más de 4 días de antigüedad (${dataDate(date)}). No demuestra un fallo de la fuente.`);
   if(q.status==='running'&&q.lease_until&&Date.parse(q.lease_until)<Date.now())warnings.push('El trabajo superó su plazo; espera a su recuperación automática o reintenta.');
   if(q.status==='pending'&&q.attempts>=3)warnings.push('La cola ha agotado los intentos; requiere revisión.');
-  return{...x,current:filter==='all'?x.currentPortfolioIds.size>0:x.currentPortfolioIds.has(filter),name:fund.name||x.isin,source,history,queue:q,rows,first:first?.nav_date||first?.price_date,date,last,currency,historyLimitation:historyMessages.limitation,quoteWarnings,errors:[...new Set(errors)],warnings};
+  return{...x,current:filter==='all'?x.currentPortfolioIds.size>0:x.currentPortfolioIds.has(filter),name:fund.name||x.isin,source,history,queue:q,rows,first:first?.nav_date||first?.price_date,date,last,currency,historyLimitation:historyMessages.limitation,quoteWarnings,errors:dataDistinctErrors(errors),warnings};
  }).sort((a,b)=>Number(b.current)-Number(a.current)||a.name.localeCompare(b.name,'es'));
 }
 function dataHistoryLabel(row){
  if(row.isin==='IE00B3VXGD32')return 'Excluido de recuperación por tu elección';
  if(dataHistoryLimitation(row.history))return 'Disponible con huecos documentados';
+ if(row.history.status==='available'&&row.history.required_from)return `Disponible desde ${dataDate(row.history.required_from)}`;
  if(row.history.status==='available'&&row.history.coverage_basis==='initial_gap_tolerance')return `Disponible · margen inicial de ${row.history.initial_gap_days} días`;
  return({available:'Disponible según la fuente',pending:'Recuperando histórico',unavailable:'Histórico incompleto'})[row.history.status]||'Sin estado histórico confirmado';
 }

@@ -1,5 +1,5 @@
-VERSION ACTUAL: v0.16.13
-Consulta RELEASE_NOTES_0.16.13.txt. Esta versión no requiere SQL ni desplegar funciones.
+VERSION ACTUAL: v0.16.15
+Consulta RELEASE_NOTES_0.16.15.txt. Servidor resolve-fund: HISTORICO-15. No requiere cambios de esquema SQL.
 
 HISTORIAL DE INSTALACIÓN (versiones anteriores):
 

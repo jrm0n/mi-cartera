@@ -1,0 +1,18 @@
+Mi Cartera v0.16.15 — 28/11/2026
+Servidor HISTORICO-15
+
+Bankinter Capital Plus FI (ES0114868039)
+Se exige cobertura desde 01/01/2000, según la fecha elegida por el usuario. La recuperación y la auditoría de huecos respetan ese límite. Se conservan todas las cotizaciones anteriores ya guardadas; marzo de 1994 no genera aviso. El detalle muestra el inicio de cobertura exigido.
+
+VanEck Semiconductor UCITS ETF (IE00BMC38736, Tradegate)
+MarketScreener añadió atributos al span que contiene la divisa. Se adapta la lectura manteniendo los controles de ISIN, mercado y moneda. La paginación retrocede desde la primera fecha realmente devuelta, evitando saltar sesiones cuando las respuestas tienen pocas filas. La prueba contra la fuente recupera cierres hasta 27/11/2026.
+
+VanEck Quantum Computing UCITS ETF (IE0007Y8Y157, QUTM.XETRA)
+El histórico de la fuente oficial permanecía en 10/11/2026 aunque las consultas respondían correctamente. Se añade una alternativa de MarketScreener exclusivamente para ese ISIN, símbolo, mercado XETRA y divisa EUR. Exige tres fechas comunes con los cierres guardados y una discrepancia máxima de 0,1 %. Rechaza discrepancias de precio y alternativas que tampoco alcanzan el tramo reciente. El lector oficial conserva prioridad cuando devuelve cierres recientes. La prueba contra la alternativa recupera cierres hasta 27/11/2026.
+
+Gestión
+Se evita repetir el mismo error una segunda vez como error HTTP del trabajo. Los errores distintos se conservan.
+
+Validación
+90 pruebas automáticas superadas. Incluyen el límite de 2000, huecos posteriores al límite, rechazo de otras divisas o mercados, validación de tres cierres, rechazo de discrepancias y conservación del lector oficial cuando está actualizado.
+Pruebas reales con las fuentes para ambos ETF, sin modificar operaciones ni fórmulas de valoración.
