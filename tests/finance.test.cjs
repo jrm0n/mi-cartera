@@ -41,7 +41,7 @@ const app = loadApp();
 const evalInApp = expression => vm.runInContext(expression, app);
 
 test('la versión y las funciones esenciales cargan con el orden publicado', () => {
-  assert.equal(evalInApp('APP_VERSION'), '0.16.15');
+  assert.equal(evalInApp('APP_VERSION'), '0.16.16');
   assert.equal(typeof app.exportBackup, 'function');
   assert.equal(typeof app.retryRefreshTarget, 'function');
 });
@@ -128,4 +128,22 @@ test('la caché de series conserva precios exactos, aproximación y mercado sin 
 });
 test('sin aportaciones recurrentes activas no requiere procesar históricos y conserva las reglas pausadas',()=>{
  const result=app.expandRecurringRules([{id:'paused',active:false}],null,null);assert.equal(result.operations.length,0);assert.equal(result.stats.paused.pending,0);assert.equal(result.stats.paused.nextDate,null);
+});
+
+test('Todos empieza en 2026 y encadena los años en ambas pantallas',()=>{
+ const ctx=loadApp({cloud:{}},true);
+ vm.runInContext(`
+ state.period='total';
+ portfolioEvolutionSeries=()=>[{date:'2025-01-01',value:5000},{date:'2025-12-31',value:10000},{date:'2026-12-31',value:11200},{date:'2027-12-31',value:12320}];
+ analysisFlowEvents=()=>[];
+ const result=portfolioPerformanceForPeriod([],'total');
+ `,ctx);
+ assert.equal(ctx.availableYears(2027).join(','),'2027,2026');
+ assert.equal(vm.runInContext('result.pnl',ctx),2320);
+ assert.ok(Math.abs(vm.runInContext('result.twr',ctx)-23.2)<1e-8);
+ assert.ok(Math.abs(vm.runInContext('annualizedTwr(result)',ctx)-11)<0.04);
+ for(const page of ['home','positions']){
+  ctx.showAnnualReport(page,'output',[]);
+  assert.match(ctx.document.getElementById('output').innerHTML,/XIRR anualizada/);
+ }
 });

@@ -245,9 +245,11 @@ function positionsForPeriod(period=state.period){if(period==='total')return stat
 function weightedPeriodReturnInfo(items,period=state.period){const infos=items.map(p=>periodReturnInfo(p,period));if(period==='total'&&infos.some(info=>!Number.isFinite(info.value)||!(info.capital>0)))return{value:null,capital:0,pnl:0,approximate:false,method:'incomplete_history'};const rows=infos.filter(info=>Number.isFinite(info.value)&&info.capital>0);const capital=rows.reduce((a,x)=>a+x.capital,0),pnl=rows.reduce((a,x)=>a+x.pnl,0);if(!(capital>0))return{value:null,capital:0,pnl:0,approximate:false};return{value:pnl/capital*100,capital,pnl,approximate:rows.some(x=>x.approximate)}}
 function weightedPeriodReturn(items,period=state.period){return weightedPeriodReturnInfo(items,period).value}
 function returnText(info,empty='N/D'){return !info||!Number.isFinite(info.value)?empty:`${info.approximate?'≈ ':''}${pct(info.value)}`}
-function availableYears(){const current=new Date().getFullYear();let oldest=current;for(const o of state.operations||[]){const d=o.executionDate||o.date||o.settlementDate||o.outExecutionDate||o.inExecutionDate;if(d&&/^\d{4}-/.test(d))oldest=Math.min(oldest,Number(d.slice(0,4)))}for(const p of state.positions||[]){if(p.start&&/^\d{4}-/.test(p.start))oldest=Math.min(oldest,Number(p.start.slice(0,4)))}const years=[];for(let y=current;y>=oldest;y--)years.push(String(y));return years}
-function periodLabel(period=state.period){return period==='total'?'Total':String(period)}
-function periodOptions(){return [...availableYears().map(y=>`<option value="${y}" ${state.period===y?'selected':''}>${y}</option>`),`<option value="total" ${state.period==='total'?'selected':''}>Total</option>`].join('')}
+function availableYears(current=new Date().getFullYear()){
+ return Array.from({length:Math.max(1,current-2025)},(_,i)=>String(Math.max(2026,current)-i))
+}
+function periodLabel(period=state.period){return period==='total'?'Todos':String(period)}
+function periodOptions(){return [...availableYears().map(y=>`<option value="${y}" ${state.period===y?'selected':''}>${y}</option>`),`<option value="total" ${state.period==='total'?'selected':''}>Todos</option>`].join('')}
 function renderPeriodSelectors(){const years=availableYears();if(state.period!=='total'&&!years.includes(String(state.period)))state.period=String(new Date().getFullYear());for(const id of ['homePeriod','positionsPeriod']){const el=document.getElementById(id);if(!el)continue;el.innerHTML=periodOptions();el.value=state.period;el.onchange=()=>{state.period=el.value;saveCache();renderAll()}}}
 function weightedYtd(items){return weightedPeriodReturn(items,String(new Date().getFullYear()))}
 

@@ -31,6 +31,7 @@ function renderHomeDates(){
 function renderHome(){
  const items=positionsForPeriod(),universe=analysisPositionUniverse(),t=items.reduce((a,p)=>a+posValue(p),0),ri=portfolioPerformanceForPeriod(universe,state.period);const integrityIssues=state.calculationIssues||[],warning=document.getElementById('calculationWarning');document.getElementById('totalValue').textContent=integrityIssues.length?'No disponible':eur(t);if(warning){warning.hidden=!integrityIssues.length;warning.textContent=integrityIssues.length?`Cálculo incompleto: ${integrityIssues.length} operación${integrityIssues.length===1?'':'es'} incoherente${integrityIssues.length===1?'':'s'}. Consulta Análisis → Calidad de los datos.`:''}const yt=document.getElementById('totalYtd');yt.innerHTML=integrityIssues.length?'<span class="muted">No disponible</span>':viewerReturnLines(ri);yt.title=integrityIssues.length?'Cálculo incompleto por operación incoherente':ri.available?'Resultado en euros y porcentaje del periodo seleccionado':'Sin histórico suficiente';
  const diff=state.lastValue===null?0:total()-state.lastValue;document.getElementById('sinceUpdate').innerHTML=integrityIssues.length||state.lastValue===null?'—':`<span class="${diff>=0?'metric-positive':'metric-negative'}">${diff>=0?'+':''}${eur(diff)}</span>`;renderHomeDates();
+ if(showAnnualReport('home','entitySummary',universe))return;
  const groups={};items.forEach(p=>(groups[p.entity]??=[]).push(p));
  document.getElementById('entitySummary').innerHTML=Object.entries(groups).map(([e,ps])=>{const incomplete=integrityIssues.some(issue=>issue.entity===e),v=ps.reduce((a,p)=>a+posValue(p),0),rr=portfolioPerformanceForPeriod(universe.filter(p=>p.entity===e),state.period);return `<article class="entity-card" data-entity="${esc(e)}"><div class="entity-main"><div><div class="entity-name">${entityWordmark(e)}</div><div class="entity-sub">${ps.length} ${ps.length===1?'posición':'posiciones'}</div></div><div class="entity-value">${incomplete?'No disponible':eur(v)}<div class="viewer-return-lines">${incomplete?'<span class="muted">Cálculo incompleto</span>':viewerReturnLines(rr)}</div></div></div><div class="entity-detail">${ps.map(p=>{const ec=ENTITY[p.entity]||{fundColor:'#64748b'},pi=portfolioPerformanceForPeriod([p],state.period);return `<div class="fund-row" data-pos="${esc(p.id)}" style="background:color-mix(in srgb, ${ec.fundColor} 11%, var(--panel));border-left:4px solid ${ec.fundColor}"><div><div class="fund-name">${esc(meta(p).name)}</div><div class="fund-meta">${esc(p.isin)}${p.listingSymbol&&state.listings?.[p.listingSymbol]?` · ${esc(listingLabel(state.listings[p.listingSymbol]))}`:''} · ${esc(meta(p).theme)} · ${esc(positionUnitsText(p))}</div></div><div class="fund-value">${eur(posValue(p))}<div class="viewer-return-lines">${viewerReturnLines(pi)}</div></div></div>`}).join('')}</div></article>`}).join('')||'<div class="notice">No hay posiciones para el periodo seleccionado.</div>';
  document.querySelectorAll('.entity-main').forEach(x=>x.onclick=()=>x.closest('.entity-card').classList.toggle('open'));document.querySelectorAll('.fund-row').forEach(x=>x.onclick=e=>{e.stopPropagation();openDetail(x.dataset.pos)});
@@ -84,6 +85,8 @@ function renderViewerSummary(){
 function positionUnitsLabel(p,m=meta(p)){return isStockType(m.instrument_type)||p.isin===SAN_ISIN&&p.listingSymbol===SAN_LISTING?'acciones':'participaciones'}
 function positionUnitsText(p,m=meta(p)){return `${formatNumberES(p.shares,0,8)} ${positionUnitsLabel(p,m)}`}
 function renderPositions(){
+ document.getElementById('positionTools').style.display=state.period==='total'?'none':'';
+ if(showAnnualReport('positions','positionsBody'))return;
  const q=document.getElementById('positionSearch').value.trim().toLowerCase();const items=positionsForPeriod().filter(p=>meta(p).name.toLowerCase().includes(q)||p.isin.toLowerCase().includes(q));const groups={};items.forEach(p=>{const key=state.group==='entity'?p.entity:meta(p).theme;(groups[key]??=[]).push(p)});
  document.getElementById('positionsBody').innerHTML=Object.entries(groups).map(([g,ps])=>{const gv=ps.reduce((a,p)=>a+posValue(p),0);return `<section class="group-block"><div class="group-title ${state.group==='entity'?'bank-group-title':''}"><h3>${state.group==='entity'?entityWordmark(g):esc(g)}</h3><span>${eur(gv)}</span></div><div class="position-list">${ps.map(p=>{const m=meta(p),val=Number.isFinite(+p.currentValue)?+p.currentValue:posValue(p),pi=portfolioPerformanceForPeriod([p],state.period),ec=ENTITY[p.entity]||{fundColor:'#64748b'};return `<article class="position-card" data-pos="${esc(p.id)}" style="background:color-mix(in srgb, ${ec.fundColor} 10%, var(--panel));border-left:4px solid ${ec.fundColor}"><div class="position-top"><div class="position-main"><div class="position-name">${esc(m.name)}</div><div class="position-isin">${esc(p.isin)} · ${esc(p.entity)}${p.listingSymbol&&state.listings?.[p.listingSymbol]?` · ${esc(listingLabel(state.listings[p.listingSymbol]))}`:''} · ${esc(m.theme)}</div><div class="position-units">${esc(positionUnitsText(p,m))}</div></div><div class="position-val">${eur(val)}</div></div><div class="position-result viewer-return-lines">${viewerReturnLines(pi)}</div><div class="chips"><span class="chip">XIRR anualizada ${performanceValueText(pi.xirr)}</span><span class="chip">Capital ${pi.available?eur(pi.capital):'N/D'}</span></div>${p.navStatus==='market_required'?'<div class="pending-hint"><strong>Mercado pendiente.</strong> Edita la operación y selecciona la bolsa utilizada por tu banco.</div>':p.navStatus==='provisional'?'<div class="pending-hint">Precio/VL provisional calculado desde la operación. Pendiente de fuente online.</div>':''}</article>`}).join('')}</div></section>`}).join('')||'<div class="notice">No hay posiciones para el periodo seleccionado.</div>';
  document.querySelectorAll('.position-card').forEach(x=>x.onclick=()=>openDetail(x.dataset.pos));
@@ -201,7 +204,7 @@ function portfolioPerformance(items,valueRows){const firstPositive=valueRows.fin
 
 function portfolioPerformanceForRange(items,range){return memoCalculation('range',range+'|'+calculationScopeKey(items),()=>{return portfolioPerformance(items,portfolioRowsForRange(portfolioEvolutionSeries(items),range))})}
 
-function portfolioPerformanceForPeriod(items,period=state.period){return memoCalculation('period',String(period)+'|'+calculationScopeKey(items),()=>{const rows=portfolioEvolutionSeries(items);if(period==='total')return portfolioPerformance(items,rows);const year=Number(period);if(!Number.isInteger(year))return portfolioPerformance(items,rows);return portfolioPerformance(items,portfolioRowsBetween(rows,`${year}-01-01`,`${year}-12-31`))})}
+function portfolioPerformanceForPeriod(items,period=state.period){return memoCalculation('period',String(period)+'|'+calculationScopeKey(items),()=>{const rows=portfolioEvolutionSeries(items);if(period==='total')return portfolioPerformance(items,portfolioRowsBetween(rows,'2026-01-01',null));const year=Number(period);if(!Number.isInteger(year))return portfolioPerformance(items,rows);return portfolioPerformance(items,portfolioRowsBetween(rows,`${year}-01-01`,`${year}-12-31`))})}
 
 function performanceValueText(value){return Number.isFinite(value)?pct(value):'N/D'}
 function eventLabel(e){return e.referenceBase?'Base de apertura':e.kind==='withdrawal'?'Retirada/venta':e.kind==='transfer_in'?'Traspaso recibido':e.kind==='transfer_out'?'Traspaso enviado':'Aportación/compra'}
@@ -325,3 +328,34 @@ function openDetail(id){
 }
 function closeDetail(){document.getElementById('detailBackdrop').classList.remove('open')}
 window.closeDetail=closeDetail;
+
+function annualizedTwr(result){
+ const days=(Date.parse(result.endDate)-Date.parse(result.startDate))/86400000;
+ if(!result.available||!Number.isFinite(result.twr)||!(days>0))return null;
+ return 100*Math.expm1(Math.log1p(result.twr/100)*365.25/days);
+}
+function showAnnualReport(page,target,items){
+ const all=state.period==='total';
+ document.getElementById(page+'Title').textContent=all?'Resultados por año':page==='home'?'Posiciones actuales':'Posiciones';
+ if(!all)return false;
+ const el=document.getElementById(target);
+ if(state.calculationIssues?.length){
+  el.innerHTML='<div class="notice">Cálculo incompleto. Revisa Análisis → Calidad de los datos.</div>';
+  return true;
+ }
+ items=items||analysisPositionUniverse();
+ const total=portfolioPerformanceForPeriod(items,'total');
+ const metric=(label,value,sign)=>'<b><small>'+label+'</small><span class="'+(Number.isFinite(sign)?(sign>=0?"metric-positive":"metric-negative"):'')+'">'+value+'</span></b>';
+ const gain=r=>metric('Resultado',r.available?(r.pnl>=0?'+':'')+eur(r.pnl):'N/D',r.pnl);
+ const rate=(label,n)=>metric(label,performanceValueText(n),n);
+ const years=availableYears().reverse();
+ const rows=years.map(year=>{
+  const r=portfolioPerformanceForPeriod(items,year);
+  return '<div class="annual-row"><div><strong>'+year+'</strong>'+(year===years.at(-1)?' · En curso':'')+'</div>'+
+   (r.available?metric('Valor inicial',eur(r.opening))+metric('Valor final',eur(r.closing))+gain(r)+rate('TWR acumulada',r.twr):'<span class="muted">Sin datos suficientes</span>')+'</div>';
+ }).join('');
+ const date=d=>d.split('-').reverse().join('/');
+ const summary=total.available?'<div class="muted">'+date(total.startDate)+' → '+date(total.endDate)+'</div><div class="annual-row annual-total">'+gain(total)+rate('TWR acumulada',total.twr)+rate('TWR anualizada',annualizedTwr(total))+rate('XIRR anualizada',total.xirr)+'</div>':'Sin datos suficientes';
+ el.innerHTML='<div class="annual-report"><section class="analysis-card">'+rows+'<p class="muted">El resultado excluye aportaciones y retiradas.</p></section><section class="analysis-card"><h3>Resumen del periodo</h3>'+summary+'</section></div>';
+ return true;
+}
