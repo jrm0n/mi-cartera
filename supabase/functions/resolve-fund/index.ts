@@ -143,6 +143,7 @@ async function fetchVdos(isin: string) {
     if (!response.ok) return { sourceUrl, ok: false, status: response.status, name: null, category: null, manager: null, benchmark: null, nav: null, navDate: null, navCurrency: null };
     const html = await response.text();
     const text = decodeHtml(html);
+    const verifiedIsin=text.match(/\bISIN\s*:\s*([A-Z]{2}[A-Z0-9]{10})\b/i)?.[1];
     const headings=[...html.matchAll(/<h[12]\b[^>]*>([\s\S]*?)<\/h[12]>/gi)].map(m=>m[1]);
     const title=html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1];
     const name=[...headings,title].map(raw=>validFundName(decodeHtml(raw||"").replace(/\s*[-|·]\s*(?:Quefondos|VDOS).*$/i,"").trim())).find(Boolean)||null;
@@ -157,7 +158,7 @@ async function fetchVdos(isin: string) {
     const navDate = dateMatch
       ? `${dateMatch[3]}-${String(dateMatch[2]).padStart(2,"0")}-${String(dateMatch[1]).padStart(2,"0")}`
       : null;
-    return { sourceUrl:response.url || sourceUrl, ok: !!(name || category || manager || benchmark || (nav && navDate)), status: response.status, name, category, manager, benchmark, nav, navDate, navCurrency };
+    return { verifiedIsin,sourceUrl:response.url || sourceUrl, ok: !!(name || category || manager || benchmark || (nav && navDate)), status: response.status, name, category, manager, benchmark, nav, navDate, navCurrency };
   } catch (error) {
     return { sourceUrl, ok: false, error: String(error), name: null, category: null, manager: null, benchmark: null, nav: null, navDate: null, navCurrency: null };
   }
@@ -651,6 +652,25 @@ async function bankCatalogRecord(isin:string,currency:string){
  return id;
 }
 // Only the historical NAV of the same class may replace an unavailable reader.
+async function independentFtDaily(isin:string,currency:string,to:string,db:any):Promise<PublicSeries>{
+ const anchors=await db(`fund_navs?isin=eq.${isin}&currency=eq.${currency}&select=nav_date,nav&order=nav_date.desc&limit=15`);
+ if(anchors.length<3)throw Error('FT: faltan referencias independientes');
+ const url='https://markets.ft.com/data/funds/tearsheet/historical?s='+encodeURIComponent(isin+':'+currency);
+ const identity=ftHistoryIdentity(await(await publicResponse(url)).text(),isin,currency);
+ const points=uniquePoints(await ftHistoryWindow(identity,anchors.at(-1).nav_date,to));
+ const byDate=new Map(points.map(r=>[r.date,r.price]));
+ let matches=0;
+ for(const a of anchors){
+  const price=byDate.get(a.nav_date);
+  if(price===undefined)continue;
+  if(Math.abs(price/checkedPrice(a.nav)-1)>0.001)throw Error('FT: discrepancia de VL '+a.nav_date);
+  matches++;
+ }
+ if(matches<3)throw Error('FT: menos de tres fechas coincidentes');
+ const rows=points.filter(r=>r.date>anchors[0].nav_date&&r.date<=to);
+ if(!rows.length&&anchors[0].nav_date<shiftDay(to,-4))throw Error('FT: sin VL reciente');
+ return {source:'Financial Times / Morningstar · VL diario',url,currency,rows,meta:{ft_symbol:identity.symbol,ft_matches:matches}};
+}
 async function bankSeriesWithAlternative(isin:string,currency:string,from:string,to:string):Promise<PublicSeries>{
  try{return await bankSeries(isin,currency,from,to)}catch(error){
   const reason=String(error).replace(/https?:\/\/[^\s]+/g,'[proveedor]').slice(0,220);
@@ -1471,6 +1491,7 @@ async function handleResolver(req:Request){
  series=await manualEodSeries(isin,currency,symbol,listing,listings,from,endDay,db,diagnostics);
  }else{
  const meta=sourceState.metadata||{};
+ try{
  if(target.institutions.includes('KUTXABANK')||/KUTXABANK/i.test(fund.manager||''))series=await kutxaSeries(isin,currency,from,!!sourceState.initialized);
  else if(symbol.startsWith('TRADEGATE:'))series=await tradegateRecentSeries(isin,currency,from,to,meta,db);
  else if(symbol.endsWith('.XETRA'))series=await xetraSeriesWithFallback(isin,currency,symbol,from,to,db);
@@ -1479,6 +1500,20 @@ async function handleResolver(req:Request){
  else if(/chiquier/i.test((fund.manager||'')+' '+(fund.name||''))){const d=await fetchOfficialCsvSeries(isin);if(!d.ok)throw Error(d.reason||'Gestora no disponible');checkCurrency(d.currency!,currency);series={source:d.source!,url:d.sourceUrl!,currency,rows:d.rows.filter(x=>x.date>=from&&x.date<=to)}}
  else if(target.institutions.some((x:string)=>['BANKINTER','MYINVESTOR'].includes(x)))series=await bankSeriesWithAlternative(isin,currency,from,to);
  else throw Error('No hay una fuente pública validada para esta entidad y mercado');
+ }catch(original){
+  if(symbol||!current||!sourceState.initialized||!(/KUTXABANK/i.test(fund.manager||'')||target.institutions.some((i:string)=>['KUTXABANK','BANKINTER','MYINVESTOR'].includes(i))))throw original;
+  diagnostics.push({source:'Fuente principal',ok:false,detail:String(original).replace(/https?:\/\/[^\s]+/g,'[proveedor]').slice(0,160)});
+  to=endDay;
+  try{series=await independentFtDaily(isin,currency,to,db)}
+  catch(ftError){
+   const v=await fetchVdos(isin);
+   if(!v.ok||!('verifiedIsin' in v)||v.verifiedIsin!==isin||v.navCurrency!==currency||!v.navDate||!v.nav)throw Error('VDOS: ficha no validada · '+String(ftError));
+   const date=checkedDate(v.navDate),price=checkedPrice(v.nav);
+   if(date>to||date<current.date||date<shiftDay(to,-7))throw Error('VDOS: fecha no válida '+date);
+   if(date===current.date&&Math.abs(price/checkedPrice(current.nav)-1)>0.001)throw Error('VDOS: VL distinto en la misma fecha');
+   series={source:'VDOS · Quefondos',url:v.sourceUrl,currency,rows:date>current.date?[{date,price}]:[],meta:{vdos_checked_date:date}};
+  }
+ }
  }
  let historyCoverage=sourceState.metadata?.history_v1||null;
  if(action==='public'){const extended=await extendPublicHistory({isin,symbol,currency,fund,target,listings,listing,endDay,key,owner,retryHistory:body.include_history===true},series,sourceState,db);series=extended.series;historyCoverage=extended.history;}
