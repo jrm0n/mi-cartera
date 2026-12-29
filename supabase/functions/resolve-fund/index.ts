@@ -158,7 +158,9 @@ async function fetchVdos(isin: string) {
     const navDate = dateMatch
       ? `${dateMatch[3]}-${String(dateMatch[2]).padStart(2,"0")}-${String(dateMatch[1]).padStart(2,"0")}`
       : null;
-    return { verifiedIsin,sourceUrl:response.url || sourceUrl, ok: !!(name || category || manager || benchmark || (nav && navDate)), status: response.status, name, category, manager, benchmark, nav, navDate, navCurrency };
+    const founded=text.match(/Fecha de constitución\s*:\s*(\d{2})\/(\d{2})\/(\d{4})/i);
+    const inception=founded?founded[3]+'-'+founded[2]+'-'+founded[1]:null;
+    return { verifiedIsin,inception,sourceUrl:response.url || sourceUrl, ok: !!(name || category || manager || benchmark || (nav && navDate)), status: response.status, name, category, manager, benchmark, nav, navDate, navCurrency };
   } catch (error) {
     return { sourceUrl, ok: false, error: String(error), name: null, category: null, manager: null, benchmark: null, nav: null, navDate: null, navCurrency: null };
   }
@@ -671,7 +673,7 @@ async function firstPublicSeries(isin:string,currency:string,to:string,known?:an
   return {source:'Financial Times / Morningstar · VL diario',url,currency,rows,meta:{ft_symbol:identity.symbol,...(identity.inception?{history_inception:identity.inception}:{})}};
  }catch(error){
   if(!anchor)throw error;
-  return {source:'VDOS · Quefondos',url:v.sourceUrl,currency,rows:[anchor],meta:{vdos_checked_date:anchor.date}};
+  return {source:'VDOS · Quefondos',url:v.sourceUrl,currency,rows:[anchor],meta:{vdos_checked_date:anchor.date,...(v.inception?{history_inception:v.inception}:{})}};
  }
 }
 async function independentFtDaily(isin:string,currency:string,to:string,db:any):Promise<PublicSeries>{
@@ -1247,7 +1249,7 @@ function parseYahooDailyResponse(data:any,symbol:string,currency:string,window:{
  if(!points.length&&window.to-window.from>14*86400)throw Error('Yahoo: intervalo sin cotizaciones diarias '+new Date(window.from*1000).toISOString().slice(0,10));
  return points;
 }
-async function verifiedYahooHistory(isin:string,currency:string,earliest:string,floor:string,db:any){
+async function verifiedYahooHistory(isin:string,currency:string,earliest:string,floor:string,db:any,includeOverlap=false){
  const identity=await discoverYahooFundIdentity(isin,currency);if(!identity||identity.currency!==currency)throw Error('Sin serie pública alternativa verificada para esta clase');
  // range=max can trigger server-side aggregation even with interval=1d.
  // Explicit bounded periods are required; never treat monthly points as daily NAVs.
@@ -1278,7 +1280,7 @@ async function verifiedYahooHistory(isin:string,currency:string,earliest:string,
   if(Math.abs(price/checkedPrice(row.nav)-1)>0.001)throw Error('Yahoo: el VL no coincide con la clase guardada en la misma fecha');matches++;
  }
  if(matches<3)throw Error('Yahoo: faltan tres fechas comunes para contrastar la serie');
- const older=rows.filter(x=>x.date<earliest);
+ const older=includeOverlap?rows:rows.filter(x=>x.date<earliest);
  if(!older.length)throw Error('Yahoo: no añadió cotizaciones anteriores');
  const first=older[0].date;
  if(first>shiftDay(floor,14))throw Error('Yahoo: la serie no alcanza el inicio documentado de la clase; primera fecha '+first);
@@ -1358,6 +1360,80 @@ async function auditFundHistoryCoverage(isin:string,history:any,currentRows:Publ
   coverage_audit:{version:2,required_from:floor,status:'source_gaps',gaps:unresolved,date_count:ordered.length,checked_at}};
  return {...history,status:'available',error:null,next_to:null,repair_gap:null,unavailable_intervals:[],coverage_audit:{version:2,required_from:floor,status:'checked',max_gap_days:14,date_count:ordered.length,first_date:ordered[0],last_date:ordered.at(-1),checked_at}};
 }
+// A fresh fund may have only a single VDOS price. Scan the provider from
+// the most recent date backwards, independently of the first local NAV.
+async function scanInitialHistory(ctx:any,series:PublicSeries,state:any,db:any){
+ const {isin,currency,endDay}=ctx,prev=state.metadata?.history_v1||{};
+ const url='https://markets.ft.com/data/funds/tearsheet/historical?s='+encodeURIComponent(isin+':'+currency);
+ const id=ftHistoryIdentity(await(await publicResponse(url)).text(),isin,currency);
+ if(prev.scan_symbol&&prev.scan_symbol!==id.symbol)throw Error('FT: cambio de identificador durante la recuperación');
+ const floor=HISTORY_REQUIRED_FROM[isin]||DOCUMENTED_CLASS_START[isin]||id.inception||state.metadata?.history_inception||series.meta?.history_inception;
+ if(!floor||floor==='1900-01-01')throw Error('FT: falta la fecha de inicio de la clase');
+ checkedDate(floor);
+ let to=prev.scan_to||endDay;
+ const source='Financial Times / Morningstar · VL histórico';
+ const history:any={...prev,version:1,scan_symbol:id.symbol,scan_to:to,requested_floor:floor,
+  status:'pending',alternative_source:'ft',source,coverage_audit:null,error:null,scan_failures:0};
+ for(let i=0;i<4&&to>=floor;i++){
+  const from=[floor,shiftDay(to,-364)].sort().at(-1)!;
+  // The provider can omit isolated dates. Repeat with split boundaries.
+  const full=await ftHistoryWindow(id,from,to);
+  const mid=shiftDay(from,Math.floor((Date.parse(to)-Date.parse(from))/172800000));
+  const parts=await Promise.all([ftHistoryWindow(id,from,mid),mid<to?ftHistoryWindow(id,shiftDay(mid,1),to):Promise.resolve([])]);
+  const rows=uniquePoints([...full,...parts.flat()]);
+  const path='fund_navs?isin=eq.'+isin+'&select=nav_date,nav,currency&nav_date=gte.'+from+'&nav_date=lte.'+to+'&order=nav_date.asc&limit=1000';
+  const stored=await db(path);
+  const known=new Map<string,number>();
+  for(const a of stored){checkCurrency(a.currency,currency);known.set(a.nav_date,checkedPrice(a.nav))}
+  for(const r of series.rows)known.set(r.date,r.price);
+  const missing=rows.filter(r=>!known.has(r.date));
+  if(!prev.scan_symbol&&i===0){
+   const common=rows.filter(r=>known.has(r.date));
+   if(!rows.length||(!common.length&&!(series.source.startsWith("VDOS")&&rows.at(-1)!.date<endDay&&rows.at(-1)!.date>=shiftDay(endDay,-7)))||common.some(r=>Math.abs(r.price-known.get(r.date)!)>Math.max(0.005001,r.price*0.001)))
+    throw Error('FT: sin coincidencia con el VL de alta');
+  }
+  if(missing.length)await persistSeparateHistory(ctx,{source,url,currency,rows:missing},history,state,db);
+  const actual=new Map<string,number>();
+  for(const a of await db(path)){checkCurrency(a.currency,currency);actual.set(a.nav_date,checkedPrice(a.nav))}
+  if(missing.some(r=>!actual.has(r.date)||Math.abs(actual.get(r.date)!-r.price)>0.0000001))
+   throw Error('FT: tramo no confirmado en la base de datos');
+  to=shiftDay(from,-1);
+  history.scan_to=to;history.next_to=to;
+ }
+ if(to>=floor)return {series,history};
+ const first=(await db('fund_navs?isin=eq.'+isin+'&select=nav_date&order=nav_date.asc&limit=1'))[0]?.nav_date;
+ history.first_date=[first,series.rows[0]?.date].filter(Boolean).sort()[0];
+ // A second daily feed may have individual dates absent from FT.
+ let secondary:PublicSeries|null=null;
+ try{
+  secondary=await verifiedYahooHistory(isin,currency,history.first_date,floor,db,true);
+ }catch(error){history.secondary_notice=String(error).replace(/https?:\/\/[^\s]+/g,'[proveedor]').slice(0,130)}
+ if(secondary){
+  const known=new Set(series.rows.map(r=>r.date));
+  for(let offset=0;offset<50000;offset+=1000){
+   const page=await db('fund_navs?isin=eq.'+isin+'&select=nav_date&order=nav_date.asc&limit=1000&offset='+offset);
+   for(const a of page)known.add(a.nav_date);
+   if(page.length<1000)break;
+   if(offset===49000)throw Error('Demasiadas fechas para comparar');
+  }
+  secondary.rows=secondary.rows.filter(r=>!known.has(r.date));
+  if(secondary.rows.length){
+   await persistSeparateHistory(ctx,secondary,history,state,db);
+   for(let i=0;i<secondary.rows.length;i+=40){
+    const part=secondary.rows.slice(i,i+40);
+    const confirmed=await db('fund_navs?isin=eq.'+isin+'&select=nav_date,nav,currency&nav_date=in.('+part.map(r=>r.date).join(',')+')');
+    if(part.some(r=>!confirmed.some((a:any)=>a.nav_date===r.date&&a.currency===currency&&Math.abs(Number(a.nav)-r.price)<1e-7)))throw Error('Yahoo: tramo no confirmado');
+   }
+   history.first_date=[history.first_date,secondary.rows[0].date].sort()[0];
+  }
+  history.secondary_dates=secondary.rows.length;
+ }
+ history.scan_to=null;history.next_to=null;history.checked_at=new Date().toISOString();
+ if(!history.first_date||history.first_date>shiftDay(floor,14)){
+  history.status='unavailable';history.error='FT: no se alcanza el inicio documentado';history.alternative_source='yahoo';
+ }else history.status='available';
+ return {series,history};
+}
 async function extendPublicHistory(ctx:any,currentSeries:PublicSeries,sourceState:any,db:any){
  const result=await extendPublicHistoryCore(ctx,currentSeries,sourceState,db);
  if(!ctx.symbol&&ctx.isin!=='IE00B3VXGD32'&&result.history?.status==='available')
@@ -1369,6 +1445,16 @@ async function extendPublicHistoryCore(ctx:any,currentSeries:PublicSeries,source
  if(isin==='IE00B3VXGD32')return {series:currentSeries,history:{...(sourceState.metadata?.history_v1||{}),status:'excluded',next_to:null,error:null}};
  let previous=sourceState.metadata?.history_v1||{};
  const documentedFloor=HISTORY_REQUIRED_FROM[isin]||DOCUMENTED_CLASS_START[isin]||sourceState.metadata?.history_inception||currentSeries.meta?.history_inception||null;
+ const initialAlternative=(!sourceState.initialized||currentSeries.meta?.fresh_scan)&&/^(Financial Times|VDOS)/.test(currentSeries.source);
+ if(!symbol&&isin!=='IE0006TUI4G7'&&(previous.scan_to||initialAlternative&&!previous.status)){
+  try{return await scanInitialHistory(ctx,currentSeries,sourceState,db)}
+  catch(e){
+   const failures=(previous.scan_failures||0)+1;
+   if(failures<3)return {series:currentSeries,history:{...previous,version:1,status:'pending',scan_to:previous.scan_to||endDay,scan_failures:failures,error:String(e).slice(0,160)}};
+   previous={...previous,scan_to:null,status:'unavailable',alternative_source:'yahoo',requested_floor:documentedFloor||previous.requested_floor, fallback_reason:String(e).slice(0,160)};
+   if(!previous.requested_floor)return {series:currentSeries,history:{...previous,error:'Sin inicio verificado para recuperar el histórico'}};
+  }
+ }
  if(!symbol&&(previous.repair_gap||previous.coverage_audit?.status==='source_gaps')){
   // Re-read the stored dates first: previous annual downloads may already have
   // filled the gap, leaving only a weekend at the lower window boundary.
@@ -1525,7 +1611,10 @@ async function handleResolver(req:Request){
  const owner=crypto.randomUUID();lock=await db('rpc/claim_public_source_v1',{method:'POST',body:JSON.stringify({p_key:key,p_owner:owner})});if(!lock?.acquired)return json({ok:false,error:'UPDATE_IN_PROGRESS',details:'Este instrumento ya se está actualizando. Reintenta en unos minutos.'},409);lock={key,owner};
  const current=await latest(),today=madridToday(),cursor=sourceState.metadata?.catching_up?sourceState.cursor_date:(current?.date&&sourceState.cursor_date?(current.date<sourceState.cursor_date?current.date:sourceState.cursor_date):(sourceState.cursor_date||current?.date||shiftDay(today,-7)));const endDay=symbol?shiftDay(today,-1):today;let from=shiftDay(cursor,-3),to=endDay;const cap=shiftDay(from,13);if(cap<to)to=cap;
  let series:PublicSeries;
- if(action==='eodhd'){
+ if(action==='public'&&!symbol&&current&&sourceState.metadata?.history_v1?.scan_to){
+  series={source:sourceState.source_name||current.source,currency,rows:[],url:''};
+  to=sourceState.cursor_date||endDay;
+ }else if(action==='eodhd'){
  series=await manualEodSeries(isin,currency,symbol,listing,listings,from,endDay,db,diagnostics);
  }else{
  const meta=sourceState.metadata||{};
@@ -1544,6 +1633,7 @@ async function handleResolver(req:Request){
   to=endDay;
   if(!current||!sourceState.initialized){
    series=await firstPublicSeries(isin,currency,to);
+   series.meta={...series.meta,fresh_scan:true};
    if(current){
     const same=series.rows.find(r=>r.date===current.date);
     if(series.rows.at(-1)!.date<current.date||same&&Math.abs(same.price/current.nav-1)>0.001)throw Error('Alta: VL anterior o incompatible con el guardado');
