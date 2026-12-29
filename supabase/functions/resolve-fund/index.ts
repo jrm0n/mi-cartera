@@ -652,6 +652,28 @@ async function bankCatalogRecord(isin:string,currency:string){
  return id;
 }
 // Only the historical NAV of the same class may replace an unavailable reader.
+async function firstPublicSeries(isin:string,currency:string,to:string,known?:any):Promise<PublicSeries>{
+ const url='https://markets.ft.com/data/funds/tearsheet/historical?s='+encodeURIComponent(isin+':'+currency);
+ const v=known||await fetchVdos(isin);
+ let anchor:PublicPoint|null=null;
+ if(v.ok&&v.verifiedIsin===isin&&v.navCurrency===currency&&v.navDate&&v.nav){
+  const date=checkedDate(v.navDate);
+  if(date<=to&&date>=shiftDay(to,-7))anchor={date,price:checkedPrice(v.nav)};
+ }
+ try{
+  const identity=ftHistoryIdentity(await(await publicResponse(url)).text(),isin,currency);
+  const rows=uniquePoints(await ftHistoryWindow(identity,shiftDay(to,-28),to));
+  if(!rows.length||rows.at(-1)!.date<shiftDay(to,-7))throw Error('FT: sin VL reciente para el alta');
+  if(anchor){
+   const common=rows.find(p=>p.date===anchor!.date);
+   if(!common||Math.abs(common.price/anchor.price-1)>0.001||rows.at(-1)!.date===anchor.date)throw Error('Se prioriza el VL exacto de VDOS');
+  }
+  return {source:'Financial Times / Morningstar · VL diario',url,currency,rows,meta:{ft_symbol:identity.symbol,...(identity.inception?{history_inception:identity.inception}:{})}};
+ }catch(error){
+  if(!anchor)throw error;
+  return {source:'VDOS · Quefondos',url:v.sourceUrl,currency,rows:[anchor],meta:{vdos_checked_date:anchor.date}};
+ }
+}
 async function independentFtDaily(isin:string,currency:string,to:string,db:any):Promise<PublicSeries>{
  const anchors=await db(`fund_navs?isin=eq.${isin}&currency=eq.${currency}&select=nav_date,nav&order=nav_date.desc&limit=15`);
  if(anchors.length<3)throw Error('FT: faltan referencias independientes');
@@ -905,7 +927,14 @@ async function initialFundQuote(isin:string,found:any,db:any){
   return {date:checkedDate(row.nav_date),nav:checkedPrice(row.nav),currency:row.currency,source:row.source,fetched_at:row.fetched_at};
  }
  const prior=await stored();if(prior)return prior;
- const quote=found.latest_nav;if(!quote)return null;
+ let quote=found.latest_nav;
+ if(!quote){
+  try{
+   const first=await firstPublicSeries(isin,found.fund.currency,madridToday(),found.vdos);
+   const last=first.rows.at(-1)!;
+   quote={date:last.date,nav:last.price,currency:first.currency,source:first.source};
+  }catch{return null}
+ }
  checkCurrency(quote.currency,found.fund.currency);
  const date=checkedDate(quote.date),nav=checkedPrice(quote.nav);
  // Seed one validated published NAV for a new fund. Existing prices win races;
@@ -925,7 +954,16 @@ async function publicIdentity(isin:string):Promise<any>{
  try{const catalog=await kutxaRead('get_products');const id=catalog.data?.filter((x:any)=>x.prod_id===isin);if(id?.length===1){let latest_nav:any=null;try{const last=(await kutxaRead('get_last_values')).data?.filter((x:any)=>x.prod_id===isin);if(last?.length===1)latest_nav={date:checkedDate(last[0].date),nav:checkedPrice(last[0].value),currency:'EUR',source:'Kutxabank Gestión · VL oficial',fetched_at:new Date().toISOString()}}catch{}return{fund:{isin,name:String(id[0].prod_name).trim(),manager:'Kutxabank Gestión',currency:'EUR',instrument_type:'FUND',metadata_source:'Kutxabank · catálogo'},listings:[],latest_nav}}}catch{}
  try{const u=new URL('https://allfunds-bankinter-components-back.webfg.com/v1/ms-api/security-detail');for(const[k,v]of Object.entries({isin,viewId:'MFsnapshot',responseViewFormat:'json',idtype:'isin',languageId:'es-ES',universeIds:'FOESP$$ALL_9612|ETALL$$ALL_9566|FOESP$$PEN_9565'}))u.searchParams.set(k,v);const d=await publicJson(u.href),ids=Array.isArray(d)?d.filter((x:any)=>x.Isin===isin):[];if(ids.length===1&&validFundName(ids[0].LegalName)&&validCurrency(ids[0].Currency?.Id)&&ids[0].InvestmentType==='FD'){const f=ids[0];return{fund:{isin,name:f.LegalName,manager:/Guinness/i.test(f.LegalName)?'Guinness':null,currency:f.Currency.Id,instrument_type:'FUND',metadata_source:'Bankinter/Allfunds · catálogo'},listings:[],latest_nav:bankCatalogNav(isin,f)}}}catch{}
  try{const info=await xetraJson('instrument_information',{isin});if(info.isin===isin&&validCurrency(info.mainCurrency)&&info.mics?.includes('XETR')){const symbol=info.exchangeSymbol+'.XETRA',now=new Date().toISOString(),kind=/etf/i.test(String(info.instrumentTypeKey))?'ETF':'STOCK';const listing={isin,provider_symbol:symbol,ticker:info.exchangeSymbol,exchange_code:'XETRA',exchange_name:'XETRA',currency:info.mainCurrency,instrument_type:kind,is_primary:true,source:'Deutsche Börse · catálogo',fetched_at:now};const listings:any[]=[listing];try{const tg=await fetchTradegate(isin);if(tg.ok&&tg.currency==='EUR')listings.push({isin,provider_symbol:'TRADEGATE:'+isin,ticker:tg.ticker,exchange_code:'TRADEGATE',exchange_name:'Tradegate',currency:'EUR',instrument_type:'ETF',is_primary:false,source:'Tradegate · catálogo',fetched_at:now})}catch{}return{fund:{isin,name:info.instrumentName?.originalValue||isin,currency:info.mainCurrency,instrument_type:kind,metadata_source:'Deutsche Börse · catálogo'},listings}}}catch{}
- const v=await fetchVdos(isin);if(v.ok&&validFundName(v.name)&&validCurrency(v.navCurrency))return{fund:{isin,name:v.name,currency:v.navCurrency,manager:v.manager,instrument_type:'FUND',metadata_source:'VDOS/Quefondos'},listings:[]};
+ const v=await fetchVdos(isin);if(v.ok&&'verifiedIsin' in v&&v.verifiedIsin===isin&&validFundName(v.name)&&validCurrency(v.navCurrency))return{vdos:v,fund:{isin,name:v.name,currency:v.navCurrency,manager:v.manager,instrument_type:'FUND',metadata_source:'VDOS/Quefondos'},listings:[]};
+ try{
+  const page=await(await publicResponse('https://markets.ft.com/data/funds/tearsheet/historical?s='+encodeURIComponent(isin))).text();
+  const currency=page.match(/header__symbol[^>]*>\s*<span>[A-Z0-9]{12}:([A-Z]{3})<\/span>/)?.[1];
+  const name=decodeHtml(page.match(/<h1[^>]*mod-tearsheet-overview__header__name[^>]*>([^<]+)<\/h1>/)?.[1]||'').trim();
+  if(currency&&validCurrency(currency)&&validFundName(name)&&!/\b(?:ETF|ETN|ETC)\b/i.test(name)){
+   ftHistoryIdentity(page,isin,currency);
+   return {fund:{isin,name,currency,instrument_type:'FUND',metadata_source:'Financial Times / Morningstar'},listings:[],vdos:v};
+  }
+ }catch{}
  throw Error('El ISIN no figura en los catálogos públicos disponibles. No se ha consumido EODHD.');
 }
 async function storeDailyFx(currency:string,db:any){
@@ -1501,10 +1539,18 @@ async function handleResolver(req:Request){
  else if(target.institutions.some((x:string)=>['BANKINTER','MYINVESTOR'].includes(x)))series=await bankSeriesWithAlternative(isin,currency,from,to);
  else throw Error('No hay una fuente pública validada para esta entidad y mercado');
  }catch(original){
-  if(symbol||!current||!sourceState.initialized||!(/KUTXABANK/i.test(fund.manager||'')||target.institutions.some((i:string)=>['KUTXABANK','BANKINTER','MYINVESTOR'].includes(i))))throw original;
+  if(symbol||!(/KUTXABANK/i.test(fund.manager||'')||target.institutions.some((i:string)=>['KUTXABANK','BANKINTER','MYINVESTOR'].includes(i))))throw original;
   diagnostics.push({source:'Fuente principal',ok:false,detail:String(original).replace(/https?:\/\/[^\s]+/g,'[proveedor]').slice(0,160)});
   to=endDay;
-  try{series=await independentFtDaily(isin,currency,to,db)}
+  if(!current||!sourceState.initialized){
+   series=await firstPublicSeries(isin,currency,to);
+   if(current){
+    const same=series.rows.find(r=>r.date===current.date);
+    if(series.rows.at(-1)!.date<current.date||same&&Math.abs(same.price/current.nav-1)>0.001)throw Error('Alta: VL anterior o incompatible con el guardado');
+    series.rows=series.rows.filter(r=>r.date!==current.date);
+   }
+  }
+  else try{series=await independentFtDaily(isin,currency,to,db)}
   catch(ftError){
    const v=await fetchVdos(isin);
    if(!v.ok||!('verifiedIsin' in v)||v.verifiedIsin!==isin||v.navCurrency!==currency||!v.navDate||!v.nav)throw Error('VDOS: ficha no validada · '+String(ftError));
